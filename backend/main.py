@@ -2,6 +2,7 @@ from fastapi import FastAPI, HTTPException
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
+from backend.auth.router import install_auth_routes
 from backend.db import get_engine
 
 
@@ -27,6 +28,8 @@ def create_app() -> FastAPI:
             ) from None
 
         return {"status": "ready"}
+
+    install_auth_routes(app)
 
     return app
 
