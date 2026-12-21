@@ -1,0 +1,95 @@
+from typing import Literal, Self
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from backend.cart.schemas import CartConstraints
+from backend.catalogue.schemas import SearchFilters
+
+TurnAction = Literal[
+    "MESSAGE",
+    "CONFIRM_CHECKOUT",
+    "CONFIRM_HIGH_VALUE",
+    "DECLINE_CHECKOUT",
+]
+
+EventType = Literal[
+    "turn_started",
+    "tool_started",
+    "tool_completed",
+    "tool_failed",
+    "clarification_requested",
+    "checkout_preview",
+    "confirmation_required",
+    "order_placed",
+    "assistant_message",
+    "turn_completed",
+    "turn_error",
+    "turn_interrupted",
+]
+
+
+class TurnRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        str_strip_whitespace=True,
+    )
+
+    client_request_id: UUID
+
+    action: TurnAction = "MESSAGE"
+
+    message: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=4000,
+    )
+
+    target_checkout_id: UUID | None = None
+
+    @model_validator(mode="after")
+    def validate_action(self) -> Self:
+        if self.action == "MESSAGE":
+            if self.message is None:
+                raise ValueError("A message is required")
+        else:
+            if self.target_checkout_id is None:
+                raise ValueError("A checkout reference is required")
+
+            if self.message is not None:
+                raise ValueError("Confirmation actions cannot include edits")
+
+        return self
+
+
+class ConversationContext(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    constraints: CartConstraints | None = None
+
+    last_search: SearchFilters | None = None
+
+    last_candidate_ids: list[str] = Field(
+        default_factory=list,
+        max_length=100,
+    )
+
+    last_restaurant_id: str | None = None
+    last_order_id: UUID | None = None
+    cart_version: int | None = Field(default=None, ge=0)
+
+    pending_clarification: str | None = Field(
+        default=None,
+        max_length=500,
+    )
+
+
+class UsageMetrics(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    model_provider: str | None = Field(default=None, max_length=64)
+    model_name: str | None = Field(default=None, max_length=160)
+
+    input_tokens: int | None = Field(default=None, ge=0)
+    output_tokens: int | None = Field(default=None, ge=0)
+    cost_microusd: int | None = Field(default=None, ge=0)

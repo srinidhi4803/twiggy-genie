@@ -79,3 +79,19 @@ Independent high-value approval is not exposed as an MCP tool.
 - 92 automated tests
 - Live official SDK verification using both protocol generations
 - Independent official MCP Inspector verification
+
+## Genie execution boundary
+
+Genie uses the authenticated remote MCP endpoint to execute commerce
+tools. PostgreSQL persists conversational context, execution leases,
+tool events and checkout authorization.
+
+Mutations are journaled before transmission. Order placement is
+handled exclusively by the trusted controller following explicit
+user consent.
+
+Interrupted operations are reconciled against committed database
+state using transactional locks and cart version fencing. Uncertain
+mutations are never automatically retried.
+
+The recovery service will be integrated with the conversation API.

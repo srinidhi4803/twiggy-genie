@@ -127,3 +127,22 @@ Verified: 92 automated tests pass.
 CI uses synthetic fixtures. Live smoke tests require the supplied catalogue.
 
 See ARCHITECTURE.md for the system design.
+
+## Genie execution foundation
+
+- Persistent conversations, turns and tool events.
+- Authenticated MCP client and controlled tool execution.
+- Encrypted checkout credentials.
+- Explicit consent and independent high-value approval.
+- Trusted order placement outside the LLM tool interface.
+- Transactional recovery of interrupted operations.
+
+Live verification:
+
+    uv run --locked python -m scripts.genie_mcp_smoke
+
+Requires the seeded catalogue and a securely configured
+GENIE_CONFIRMATION_KEY in the local .env file.
+
+LLM orchestration, web application and intent evaluation remain
+the next implementation milestones.

@@ -12,6 +12,8 @@ class Settings(BaseSettings):
     )
 
     database_url: SecretStr
+    genie_confirmation_key: SecretStr | None = None
+    genie_mcp_url: str = "http://127.0.0.1:8000/mcp"
 
     mcp_allowed_hosts: list[str] = Field(
         default_factory=lambda: [

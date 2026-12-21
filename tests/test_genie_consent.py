@@ -1,0 +1,769 @@
+from datetime import UTC, datetime, timedelta
+from uuid import uuid4
+
+import pytest
+from cryptography.fernet import Fernet
+from sqlalchemy import delete
+from sqlalchemy.exc import IntegrityError
+
+from backend.auth.schemas import EvalTokenRequest
+from backend.auth.security import authenticate_token
+from backend.auth.service import create_evaluation_user
+from backend.cart.schemas import AddToCartRequest, UpdateCartRequest
+from backend.cart.service import add_to_cart, update_cart
+from backend.catalogue.ingestion import CatalogueSource, seed_catalogue
+from backend.db import get_session_factory
+from backend.genie.consent import (
+    apply_user_consent,
+    record_preview,
+    require_authorized_checkout,
+)
+from backend.genie.schemas import TurnRequest
+from backend.genie.state import (
+    GenieError,
+    begin_turn,
+    create_conversation,
+    finish_turn,
+)
+from backend.models import Dish, GenieCheckout, Order, Restaurant, User
+from backend.orders.checkout import preview_order
+
+
+@pytest.fixture
+def checkout_data():
+    suffix = uuid4().hex[:8]
+
+    city = f"Genie Consent Test {suffix}"
+    restaurant_id = f"R{suffix}"
+    dish_id = f"D{suffix}"
+
+    catalogue = CatalogueSource.model_validate(
+        {
+            "restaurants": [
+                {
+                    "id": restaurant_id,
+                    "name": "Consent Test Kitchen",
+                    "city": city,
+                    "cuisine": "Indian",
+                    "description": "Synthetic fixture",
+                    "lat": 17.4,
+                    "lng": 78.4,
+                    "rating": 4.5,
+                    "open_hours": "10:00-23:00",
+                    "is_open": True,
+                    "price_band": 2,
+                }
+            ],
+            "dishes": [
+                {
+                    "id": dish_id,
+                    "restaurant_id": restaurant_id,
+                    "name": "Test Paneer Bowl",
+                    "veg_type": "veg",
+                    "jain_friendly": True,
+                    "spice_level": 2,
+                    "allergens": [],
+                    "price": 125,
+                    "prep_minutes": 15,
+                    "rating": 4.5,
+                }
+            ],
+        }
+    )
+
+    with get_session_factory().begin() as session:
+        seed_catalogue(session, catalogue)
+
+        user_ids = []
+
+        for _ in range(2):
+            grant = create_evaluation_user(
+                session,
+                EvalTokenRequest(
+                    diet="veg",
+                    allergens=[],
+                    city=city,
+                    budget=3000,
+                ),
+            )
+
+            user_ids.append(authenticate_token(session, grant.token, "mcp").user_id)
+
+    try:
+        yield (
+            user_ids[0],
+            user_ids[1],
+            dish_id,
+            Fernet(Fernet.generate_key()),
+        )
+    finally:
+        with get_session_factory().begin() as session:
+            session.execute(delete(Order).where(Order.user_id.in_(user_ids)))
+
+            session.execute(delete(User).where(User.id.in_(user_ids)))
+
+            session.execute(delete(Dish).where(Dish.id == dish_id))
+
+            session.execute(delete(Restaurant).where(Restaurant.id == restaurant_id))
+
+
+def start_turn(user_id, conversation_id, message):
+    with get_session_factory().begin() as session:
+        return begin_turn(
+            session,
+            user_id,
+            conversation_id,
+            TurnRequest(
+                client_request_id=uuid4(),
+                message=message,
+            ),
+        ).lease
+
+
+def finish(lease, message):
+    with get_session_factory().begin() as session:
+        finish_turn(
+            session,
+            lease,
+            assistant_message=message,
+        )
+
+
+def prepare(checkout_data, quantity=1, *, complete=True):
+    user_id, _, dish_id, cipher = checkout_data
+
+    with get_session_factory().begin() as session:
+        conversation = create_conversation(session, user_id).id
+
+    lease = start_turn(
+        user_id,
+        conversation,
+        "Order paneer bowl",
+    )
+
+    with get_session_factory().begin() as session:
+        add_to_cart(
+            session,
+            user_id,
+            AddToCartRequest(
+                dish_id=dish_id,
+                quantity=quantity,
+            ),
+        )
+
+        preview = preview_order(session, user_id)
+
+    with get_session_factory().begin() as session:
+        pending = record_preview(
+            session,
+            lease,
+            preview,
+            cipher=cipher,
+        )
+
+    if complete:
+        finish(lease, "Please review and confirm the cart.")
+
+    return conversation, lease, pending, preview
+
+
+def confirm(user_id, conversation_id, message="yes"):
+    lease = start_turn(
+        user_id,
+        conversation_id,
+        message,
+    )
+
+    with get_session_factory().begin() as session:
+        result = apply_user_consent(session, lease)
+
+    return lease, result
+
+
+def test_checkout_requires_distinct_user_turn(checkout_data):
+    _, _, cipher_dish, cipher = checkout_data
+
+    assert cipher_dish
+
+    _, lease, pending, _ = prepare(
+        checkout_data,
+        complete=False,
+    )
+
+    with pytest.raises(GenieError) as error, get_session_factory().begin() as session:
+        require_authorized_checkout(
+            session,
+            lease,
+            pending.checkout_id,
+            cipher=cipher,
+        )
+
+    assert error.value.code == "CHECKOUT_NOT_AUTHORIZED"
+
+
+def test_explicit_consent_and_encrypted_confirmation(checkout_data):
+    user_id, _, _, cipher = checkout_data
+
+    conversation, _, pending, preview = prepare(checkout_data)
+
+    with get_session_factory()() as session:
+        record = session.get(
+            GenieCheckout,
+            pending.checkout_id,
+        )
+
+        assert record.confirmation_ciphertext != preview.confirmation_id
+        assert "confirmation_id" not in record.preview
+
+    lease, approved = confirm(user_id, conversation)
+
+    assert approved.status == "AUTHORIZED"
+
+    with get_session_factory().begin() as session:
+        grant = require_authorized_checkout(
+            session,
+            lease,
+            pending.checkout_id,
+            cipher=cipher,
+        )
+
+        assert grant.confirmation_id == preview.confirmation_id
+
+
+def test_high_value_requires_two_distinct_turns(checkout_data):
+    user_id, _, _, cipher = checkout_data
+
+    conversation, _, pending, _ = prepare(
+        checkout_data,
+        quantity=20,
+    )
+
+    first, decision = confirm(user_id, conversation)
+
+    assert decision.status == "AWAITING_HIGH_VALUE_CONFIRMATION"
+
+    with get_session_factory().begin() as session:
+        repeated = apply_user_consent(session, first)
+
+        assert repeated.status == "AWAITING_HIGH_VALUE_CONFIRMATION"
+
+    with pytest.raises(GenieError), get_session_factory().begin() as session:
+        require_authorized_checkout(
+            session,
+            first,
+            pending.checkout_id,
+            cipher=cipher,
+        )
+
+    finish(first, "This exceeds INR 2000. Confirm again.")
+
+    second, approved = confirm(user_id, conversation)
+
+    assert approved.status == "AUTHORIZED"
+
+    with get_session_factory().begin() as session:
+        grant = require_authorized_checkout(
+            session,
+            second,
+            pending.checkout_id,
+            cipher=cipher,
+        )
+
+        assert grant.requires_high_value_approval
+
+        stored = session.get(
+            GenieCheckout,
+            pending.checkout_id,
+        )
+
+        assert stored.first_approval_turn_id == first.turn_id
+        assert stored.second_approval_turn_id == second.turn_id
+        assert first.turn_id != second.turn_id
+
+
+def test_conditional_yes_invalidates_old_preview(checkout_data):
+    user_id, _, _, _ = checkout_data
+
+    conversation, _, pending, _ = prepare(checkout_data)
+
+    _, result = confirm(
+        user_id,
+        conversation,
+        "yes, but make it two",
+    )
+
+    assert result.status == "INVALIDATED"
+
+    with get_session_factory()() as session:
+        record = session.get(
+            GenieCheckout,
+            pending.checkout_id,
+        )
+
+        assert record.confirmation_ciphertext is None
+
+
+def test_confirmation_cannot_cross_users(checkout_data):
+    _, foreign_user, _, _ = checkout_data
+
+    _, _, pending, _ = prepare(checkout_data)
+
+    with get_session_factory().begin() as session:
+        conversation = create_conversation(
+            session,
+            foreign_user,
+        ).id
+
+        lease = begin_turn(
+            session,
+            foreign_user,
+            conversation,
+            TurnRequest(
+                client_request_id=uuid4(),
+                action="CONFIRM_CHECKOUT",
+                target_checkout_id=pending.checkout_id,
+            ),
+        ).lease
+
+    with pytest.raises(GenieError) as error, get_session_factory().begin() as session:
+        apply_user_consent(session, lease)
+
+    assert error.value.code == "CHECKOUT_NOT_FOUND"
+
+
+def test_expired_genie_preview(checkout_data):
+    user_id, _, _, _ = checkout_data
+
+    conversation, _, pending, _ = prepare(checkout_data)
+
+    with get_session_factory().begin() as session:
+        record = session.get(
+            GenieCheckout,
+            pending.checkout_id,
+        )
+
+        now = datetime.now(UTC)
+
+        record.created_at = now - timedelta(minutes=10)
+        record.expires_at = now - timedelta(minutes=5)
+
+    _, result = confirm(user_id, conversation)
+
+    assert result.status == "EXPIRED"
+
+
+def test_cart_change_invalidates_genie_preview(checkout_data):
+    user_id, _, dish_id, _ = checkout_data
+
+    conversation, _, _, _ = prepare(checkout_data)
+
+    with get_session_factory().begin() as session:
+        update_cart(
+            session,
+            user_id,
+            UpdateCartRequest(
+                operation="set_quantity",
+                dish_id=dish_id,
+                quantity=2,
+            ),
+        )
+
+    _, result = confirm(user_id, conversation)
+
+    assert result.status == "INVALIDATED"
+
+
+def test_database_rejects_authorization_without_consent(checkout_data):
+    _, _, pending, _ = prepare(checkout_data)
+
+    with pytest.raises(IntegrityError), get_session_factory().begin() as session:
+        record = session.get(
+            GenieCheckout,
+            pending.checkout_id,
+        )
+
+        record.status = "AUTHORIZED"
+
+        session.flush()
+
+
+class CheckoutTestClient:
+    def __init__(self, user_id, *, lose_response=False, commit=True):
+        self.user_id = user_id
+        self.lose_response = lose_response
+        self.commit = commit
+        self.calls = 0
+
+    async def call_tool(self, name, arguments):
+        from types import SimpleNamespace
+
+        from backend.orders.checkout import place_order
+
+        assert name == "place_order"
+        self.calls += 1
+
+        if self.commit:
+            with get_session_factory().begin() as session:
+                result = place_order(
+                    session,
+                    self.user_id,
+                    arguments["confirmation_id"],
+                )
+
+        if self.lose_response or not self.commit:
+            raise TimeoutError("Simulated transport interruption")
+
+        return SimpleNamespace(
+            is_error=False,
+            structured_content=result.model_dump(mode="json"),
+        )
+
+
+def test_dispatch_without_consent_is_blocked(checkout_data):
+    import asyncio
+
+    from backend.genie.dispatch import execute_authorized_checkout
+
+    user_id, _, _, cipher = checkout_data
+    _, lease, pending, _ = prepare(checkout_data, complete=False)
+    client = CheckoutTestClient(user_id)
+
+    with pytest.raises(GenieError):
+        asyncio.run(
+            execute_authorized_checkout(
+                lease,
+                client,
+                pending.checkout_id,
+                cipher=cipher,
+            )
+        )
+
+    assert client.calls == 0
+
+
+def test_trusted_dispatch_places_confirmed_order(checkout_data):
+    import asyncio
+
+    from backend.genie.dispatch import execute_authorized_checkout
+
+    user_id, _, _, cipher = checkout_data
+    _, preview_lease, pending, _ = prepare(checkout_data)
+
+    lease, authorization = confirm(
+        user_id,
+        preview_lease.conversation_id,
+    )
+
+    assert authorization.status == "AUTHORIZED"
+
+    client = CheckoutTestClient(user_id)
+
+    result = asyncio.run(
+        execute_authorized_checkout(
+            lease,
+            client,
+            pending.checkout_id,
+            cipher=cipher,
+        )
+    )
+
+    assert result.ok
+    assert result.data["order_id"]
+    assert client.calls == 1
+
+    finish(lease, "Your order has been placed.")
+
+
+def test_dispatch_recovers_lost_order_response(checkout_data):
+    import asyncio
+
+    from backend.genie.dispatch import execute_authorized_checkout
+
+    user_id, _, _, cipher = checkout_data
+    _, preview_lease, pending, _ = prepare(checkout_data)
+
+    lease, authorization = confirm(
+        user_id,
+        preview_lease.conversation_id,
+    )
+
+    assert authorization.status == "AUTHORIZED"
+
+    client = CheckoutTestClient(user_id, lose_response=True)
+
+    result = asyncio.run(
+        execute_authorized_checkout(
+            lease,
+            client,
+            pending.checkout_id,
+            cipher=cipher,
+        )
+    )
+
+    assert result.ok
+    assert result.data["order_id"]
+    assert client.calls == 1
+
+    finish(lease, "Your order has been verified.")
+
+
+def test_dispatch_unknown_outcome_does_not_retry(checkout_data):
+    import asyncio
+
+    from backend.genie.dispatch import execute_authorized_checkout
+
+    user_id, _, _, cipher = checkout_data
+    _, preview_lease, pending, _ = prepare(checkout_data)
+
+    lease, authorization = confirm(
+        user_id,
+        preview_lease.conversation_id,
+    )
+
+    assert authorization.status == "AUTHORIZED"
+
+    client = CheckoutTestClient(
+        user_id,
+        lose_response=True,
+        commit=False,
+    )
+
+    result = asyncio.run(
+        execute_authorized_checkout(
+            lease,
+            client,
+            pending.checkout_id,
+            cipher=cipher,
+        )
+    )
+
+    assert not result.ok
+    assert result.outcome_unknown
+    assert client.calls == 1
+
+    with pytest.raises(GenieError):
+        finish(lease, "Your order has been placed.")
+
+
+def test_trusted_dispatch_high_value_second_approval(checkout_data):
+    import asyncio
+
+    from backend.genie.dispatch import execute_authorized_checkout
+
+    user_id, _, _, cipher = checkout_data
+    _, preview_lease, pending, _ = prepare(
+        checkout_data,
+        quantity=20,
+    )
+
+    first_lease, _first = confirm(
+        user_id,
+        preview_lease.conversation_id,
+    )
+
+    client = CheckoutTestClient(user_id)
+
+    with pytest.raises(GenieError):
+        asyncio.run(
+            execute_authorized_checkout(
+                first_lease,
+                client,
+                pending.checkout_id,
+                cipher=cipher,
+            )
+        )
+
+    assert client.calls == 0
+
+    finish(first_lease, "Please confirm the high-value order again.")
+
+    second_lease, second = confirm(
+        user_id,
+        preview_lease.conversation_id,
+    )
+
+    assert second.status == "AUTHORIZED"
+
+    result = asyncio.run(
+        execute_authorized_checkout(
+            second_lease,
+            client,
+            pending.checkout_id,
+            cipher=cipher,
+        )
+    )
+
+    assert result.ok
+    assert result.data["total_paise"] > 200000
+    assert client.calls == 1
+
+    finish(second_lease, "Your order has been placed.")
+
+
+def expire_execution(lease):
+    from datetime import timedelta
+
+    from backend.genie.state import database_now
+    from backend.models import GenieTurn
+
+    with get_session_factory().begin() as session:
+        turn = session.get(GenieTurn, lease.turn_id)
+        turn.lease_expires_at = database_now(session) - timedelta(seconds=1)
+
+
+def recover_execution(lease):
+    from backend.genie.recovery import recover_expired_turn
+
+    with get_session_factory().begin() as session:
+        return recover_expired_turn(
+            session,
+            lease.user_id,
+            lease.conversation_id,
+            lease.turn_id,
+        )
+
+
+def test_recovery_refuses_active_execution(checkout_data):
+    _, lease, _, _ = prepare(checkout_data, complete=False)
+
+    with pytest.raises(GenieError):
+        recover_execution(lease)
+
+
+def test_recovery_fences_delayed_checkout(checkout_data):
+    from backend.genie.dispatch import begin_dispatch
+    from backend.orders.checkout import place_order
+    from backend.policies.constraints import PolicyViolation
+
+    user_id, _, _, cipher = checkout_data
+    _, preview_lease, pending, _ = prepare(checkout_data)
+
+    lease, authorization = confirm(
+        user_id,
+        preview_lease.conversation_id,
+    )
+
+    assert authorization.status == "AUTHORIZED"
+
+    ticket = begin_dispatch(
+        lease,
+        pending.checkout_id,
+        cipher,
+    )
+
+    expire_execution(lease)
+
+    result = recover_execution(lease)
+
+    assert result["status"] == "INTERRUPTED"
+    assert result["recovered_orders"] == []
+
+    # Simulate a delayed original network request.
+    with pytest.raises(PolicyViolation), get_session_factory().begin() as session:
+        place_order(
+            session,
+            user_id,
+            ticket.confirmation_id,
+        )
+
+    assert recover_execution(lease)["replayed"] is True
+
+
+def test_recovery_finds_committed_order_after_crash(checkout_data):
+    from backend.genie.dispatch import begin_dispatch
+    from backend.orders.checkout import place_order
+
+    user_id, _, _, cipher = checkout_data
+    _, preview_lease, pending, _ = prepare(checkout_data)
+
+    lease, authorization = confirm(
+        user_id,
+        preview_lease.conversation_id,
+    )
+
+    assert authorization.status == "AUTHORIZED"
+
+    ticket = begin_dispatch(
+        lease,
+        pending.checkout_id,
+        cipher,
+    )
+
+    with get_session_factory().begin() as session:
+        order = place_order(
+            session,
+            user_id,
+            ticket.confirmation_id,
+        )
+
+    # Simulate process termination before recording the successful result.
+    expire_execution(lease)
+
+    result = recover_execution(lease)
+
+    assert result["status"] == "INTERRUPTED"
+    assert len(result["recovered_orders"]) == 1
+    assert result["recovered_orders"][0]["order_id"] == str(order.order_id)
+
+    assert recover_execution(lease)["replayed"] is True
+
+
+def test_recovery_fences_delayed_cart_mutation(checkout_data):
+    from uuid import uuid4
+
+    from backend.cart.schemas import AddToCartRequest
+    from backend.cart.service import add_to_cart, view_cart
+    from backend.genie.state import append_locked_event
+    from backend.models import GenieTurn
+    from backend.policies.constraints import PolicyViolation
+
+    user_id, _, dish_id, _ = checkout_data
+    _, preview_lease, _, _ = prepare(checkout_data)
+
+    lease = start_turn(
+        user_id,
+        preview_lease.conversation_id,
+        "Add another dish",
+    )
+
+    with get_session_factory().begin() as session:
+        cart = view_cart(session, user_id)
+        version = cart.version
+
+        turn = session.get(GenieTurn, lease.turn_id)
+
+        append_locked_event(
+            session,
+            turn,
+            "tool_started",
+            {
+                "call_id": str(uuid4()),
+                "name": "add_to_cart",
+                "mutating": True,
+                "arguments": {
+                    "dish_id": dish_id,
+                    "quantity": 1,
+                    "expected_version": version,
+                },
+            },
+        )
+
+    expire_execution(lease)
+
+    result = recover_execution(lease)
+
+    assert result["status"] == "INTERRUPTED"
+
+    with get_session_factory().begin() as session:
+        assert view_cart(session, user_id).version > version
+
+    with pytest.raises(PolicyViolation), get_session_factory().begin() as session:
+        add_to_cart(
+            session,
+            user_id,
+            AddToCartRequest(
+                dish_id=dish_id,
+                quantity=1,
+                expected_version=version,
+            ),
+        )
