@@ -9,6 +9,7 @@ from backend.auth.router import install_auth_routes
 from backend.cart.router import install_cart_routes
 from backend.catalogue.router import install_catalogue_routes
 from backend.db import get_engine
+from backend.genie.router import install_genie_routes
 from backend.mcp.server import create_mcp_transport
 from backend.orders.router import install_order_routes
 
@@ -19,7 +20,10 @@ def create_app() -> FastAPI:
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         async with mcp_server.session_manager.run():
-            yield
+            try:
+                yield
+            finally:
+                await _app.state.genie_tasks.shutdown()
 
     app = FastAPI(
         lifespan=lifespan,
@@ -48,6 +52,7 @@ def create_app() -> FastAPI:
     install_catalogue_routes(app)
     install_cart_routes(app)
     install_order_routes(app)
+    install_genie_routes(app)
 
     app.router.routes.append(Route("/mcp", endpoint=mcp_transport, name="mcp"))
 

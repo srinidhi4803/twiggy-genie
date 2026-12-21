@@ -95,3 +95,18 @@ state using transactional locks and cart version fencing. Uncertain
 mutations are never automatically retried.
 
 The recovery service will be integrated with the conversation API.
+
+## Conversation API and live event streaming
+
+The agent combines a configurable model provider, bounded tool execution,
+authoritative response rendering and persistent conversation state.
+
+HTTP submissions are deduplicated using client-generated request IDs.
+A background execution task is independent of the browser's SSE connection.
+
+The frontend subscribes to the persisted turn event journal. Event
+sequence IDs support reconnection without repeating commerce operations.
+Authorization is checked throughout the event stream.
+
+Expired executions are reconciled before accepting new work. Confirmed
+orders are placed by the trusted controller without another LLM call.

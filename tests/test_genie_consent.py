@@ -767,3 +767,232 @@ def test_recovery_fences_delayed_cart_mutation(checkout_data):
                 expected_version=version,
             ),
         )
+
+
+async def forbidden_model_factory(**kwargs):
+    raise AssertionError("The model must not run during checkout authorization")
+
+
+def test_controller_confirms_order_without_model(checkout_data):
+    import asyncio
+    from contextlib import asynccontextmanager
+
+    from backend.genie.controller import run_turn
+
+    user_id, _, _, cipher = checkout_data
+    _, preview_lease, _, _ = prepare(checkout_data)
+
+    lease = start_turn(
+        user_id,
+        preview_lease.conversation_id,
+        "yes",
+    )
+
+    client = CheckoutTestClient(user_id)
+
+    @asynccontextmanager
+    async def connector(*args, **kwargs):
+        yield client, {}
+
+    result = asyncio.run(
+        run_turn(
+            lease,
+            connector=connector,
+            model_factory=forbidden_model_factory,
+            cipher=cipher,
+        )
+    )
+
+    assert result.status == "COMPLETED"
+    assert result.kind == "ORDER_PLACED"
+    assert result.payload["order_id"]
+    assert client.calls == 1
+
+
+def test_controller_high_value_stops_after_first_approval(checkout_data):
+    import asyncio
+
+    from backend.genie.controller import run_turn
+
+    user_id, _, _, _ = checkout_data
+    _, preview_lease, _, _ = prepare(
+        checkout_data,
+        quantity=20,
+    )
+
+    lease = start_turn(
+        user_id,
+        preview_lease.conversation_id,
+        "yes",
+    )
+
+    result = asyncio.run(
+        run_turn(
+            lease,
+            connector=forbidden_model_factory,
+            model_factory=forbidden_model_factory,
+        )
+    )
+
+    assert result.status == "COMPLETED"
+    assert result.kind == "HIGH_VALUE_CONFIRMATION"
+    assert "once more" in result.text
+
+
+def test_controller_decline_preserves_cart(checkout_data):
+    import asyncio
+
+    from backend.cart.service import view_cart
+    from backend.genie.controller import run_turn
+
+    user_id, _, _, _ = checkout_data
+    _, preview_lease, _, _ = prepare(checkout_data)
+
+    lease = start_turn(
+        user_id,
+        preview_lease.conversation_id,
+        "no",
+    )
+
+    result = asyncio.run(
+        run_turn(
+            lease,
+            connector=forbidden_model_factory,
+            model_factory=forbidden_model_factory,
+        )
+    )
+
+    assert result.status == "COMPLETED"
+    assert result.kind == "CHECKOUT_DECLINED"
+
+    with get_session_factory().begin() as session:
+        cart = view_cart(session, user_id)
+        assert cart.items
+
+
+def test_controller_persists_clarification(checkout_data):
+    import asyncio
+    from contextlib import asynccontextmanager
+
+    from backend.genie.controller import run_turn
+    from backend.genie.providers.base import ModelReply, ModelToolCall
+    from backend.genie.schemas import UsageMetrics
+    from backend.genie.state import create_conversation
+    from backend.models import GenieConversation
+
+    user_id, _, _, _ = checkout_data
+
+    with get_session_factory().begin() as session:
+        conversation = create_conversation(session, user_id)
+
+    lease = start_turn(
+        user_id,
+        conversation.id,
+        "I want something",
+    )
+
+    class ClarifyingModel:
+        async def next_reply(self):
+            return ModelReply(
+                calls=(
+                    ModelToolCall(
+                        id="question-1",
+                        name="ask_clarification",
+                        arguments={"question": "Which cuisine would you prefer?"},
+                    ),
+                )
+            )
+
+        def usage(self):
+            return UsageMetrics(
+                model_provider="scripted",
+                model_name="test-model",
+                input_tokens=100,
+                output_tokens=20,
+            )
+
+    @asynccontextmanager
+    async def connector(*args, **kwargs):
+        yield None, {}
+
+    @asynccontextmanager
+    async def model_factory(**kwargs):
+        assert "Which cuisine" not in kwargs["user_prompt"]
+        yield ClarifyingModel()
+
+    result = asyncio.run(
+        run_turn(
+            lease,
+            connector=connector,
+            model_factory=model_factory,
+        )
+    )
+
+    assert result.kind == "CLARIFICATION"
+    assert result.status == "COMPLETED"
+
+    with get_session_factory().begin() as session:
+        current = session.get(
+            GenieConversation,
+            conversation.id,
+        )
+
+        assert current.context_state["pending_clarification"] == "Which cuisine would you prefer?"
+
+
+def test_controller_provider_failure_releases_execution(checkout_data):
+    import asyncio
+    from contextlib import asynccontextmanager
+
+    from backend.genie.controller import run_turn
+    from backend.genie.providers.base import ModelError
+    from backend.genie.schemas import UsageMetrics
+    from backend.genie.state import create_conversation
+
+    user_id, _, _, _ = checkout_data
+
+    with get_session_factory().begin() as session:
+        conversation = create_conversation(session, user_id)
+
+    lease = start_turn(
+        user_id,
+        conversation.id,
+        "Find dosa",
+    )
+
+    class UnavailableModel:
+        async def next_reply(self):
+            raise ModelError(
+                "MODEL_UNAVAILABLE",
+                "Provider unavailable",
+            )
+
+        def usage(self):
+            return UsageMetrics()
+
+    @asynccontextmanager
+    async def connector(*args, **kwargs):
+        yield None, {}
+
+    @asynccontextmanager
+    async def model_factory(**kwargs):
+        yield UnavailableModel()
+
+    result = asyncio.run(
+        run_turn(
+            lease,
+            connector=connector,
+            model_factory=model_factory,
+        )
+    )
+
+    assert result.status == "FAILED"
+    assert result.kind == "MODEL_ERROR"
+
+    next_lease = start_turn(
+        user_id,
+        conversation.id,
+        "Try again",
+    )
+
+    assert next_lease.turn_id != lease.turn_id

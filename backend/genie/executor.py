@@ -352,6 +352,11 @@ def complete_model_call(
         elif name == "get_menu":
             context.last_restaurant_id = data["restaurant"]["id"]
 
+            context.constraints = merge_constraints(
+                context.constraints,
+                search_constraints(arguments.get("filters") or {}),
+            )
+
             context.last_candidate_ids = [dish["id"] for dish in data["dishes"]][:100]
 
         elif name in {
@@ -360,6 +365,12 @@ def complete_model_call(
             "update_cart",
         }:
             context.cart_version = data["version"]
+
+            if name != "view_cart":
+                context.constraints = merge_constraints(
+                    context.constraints,
+                    CartConstraints.model_validate(arguments.get("constraints") or {}),
+                )
 
         elif name in {"track_order", "cancel_order"}:
             context.last_order_id = UUID(str(data["order_id"]))

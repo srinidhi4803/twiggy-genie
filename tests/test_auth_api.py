@@ -253,3 +253,284 @@ def test_invalid_requests_and_secret_redaction(client, auth_city):
     assert response.status_code == 422
     assert "secret123" not in response.text
     assert client.get("/api/auth/me").status_code == 401
+
+
+def test_genie_conversation_user_isolation(client, auth_city):
+    assert client.get("/api/genie/conversations").status_code == 401
+
+    first = client.post(
+        "/api/auth/signup",
+        json=signup_data(auth_city),
+    ).json()["token"]
+
+    second = client.post(
+        "/api/auth/signup",
+        json=signup_data(auth_city),
+    ).json()["token"]
+
+    created = client.post(
+        "/api/genie/conversations",
+        headers=bearer(first),
+    )
+
+    assert created.status_code == 201
+
+    conversation_id = created.json()["id"]
+
+    assert (
+        client.get(
+            "/api/genie/conversations",
+            headers=bearer(second),
+        ).json()
+        == []
+    )
+
+    foreign = client.get(
+        f"/api/genie/conversations/{conversation_id}",
+        headers=bearer(second),
+    )
+
+    assert foreign.status_code == 404
+
+    foreign_turn = client.post(
+        f"/api/genie/conversations/{conversation_id}/turns",
+        headers=bearer(second),
+        json={
+            "client_request_id": str(uuid4()),
+            "message": "Find food",
+        },
+    )
+
+    assert foreign_turn.status_code == 404
+
+
+def test_genie_stream_and_idempotent_submission(
+    client,
+    auth_city,
+    monkeypatch,
+):
+    from backend.genie.state import (
+        append_event,
+        finish_turn,
+    )
+
+    executions = []
+
+    async def fake_run_turn(lease):
+        executions.append(lease.turn_id)
+
+        with get_session_factory().begin() as session:
+            append_event(
+                session,
+                lease,
+                "tool_started",
+                {
+                    "call_id": "test-call",
+                    "name": "search_restaurants",
+                    "mutating": False,
+                },
+            )
+
+            append_event(
+                session,
+                lease,
+                "tool_completed",
+                {
+                    "call_id": "test-call",
+                    "name": "search_restaurants",
+                    "result": {"restaurants": []},
+                },
+            )
+
+            finish_turn(
+                session,
+                lease,
+                assistant_message="No matching dishes found.",
+            )
+
+    monkeypatch.setattr(
+        "backend.genie.router.run_turn",
+        fake_run_turn,
+    )
+
+    token = client.post(
+        "/api/auth/signup",
+        json=signup_data(auth_city),
+    ).json()["token"]
+
+    headers = bearer(token)
+
+    created = client.post(
+        "/api/genie/conversations",
+        headers=headers,
+    )
+
+    conversation_id = created.json()["id"]
+
+    base = f"/api/genie/conversations/{conversation_id}"
+
+    body = {
+        "client_request_id": str(uuid4()),
+        "message": "Find food",
+    }
+
+    submitted = client.post(
+        base + "/turns",
+        headers=headers,
+        json=body,
+    )
+
+    assert submitted.status_code == 202
+    turn_id = submitted.json()["turn_id"]
+
+    stream = client.get(
+        f"{base}/turns/{turn_id}/events",
+        headers=headers,
+    )
+
+    assert stream.status_code == 200
+    assert "text/event-stream" in stream.headers["content-type"]
+    assert "event: tool_started" in stream.text
+    assert "event: tool_completed" in stream.text
+    assert "event: assistant_message" in stream.text
+    assert "event: turn_completed" in stream.text
+
+    replay = client.post(
+        base + "/turns",
+        headers=headers,
+        json=body,
+    )
+
+    assert replay.status_code == 202
+    assert replay.json()["replayed"] is True
+    assert replay.json()["turn_id"] == turn_id
+    assert len(executions) == 1
+
+    conflict = client.post(
+        base + "/turns",
+        headers=headers,
+        json={
+            **body,
+            "message": "Different request",
+        },
+    )
+
+    assert conflict.status_code == 409
+
+    resumed = client.get(
+        f"{base}/turns/{turn_id}/events",
+        headers={
+            **headers,
+            "Last-Event-ID": "2",
+        },
+    )
+
+    assert "event: turn_started" not in resumed.text
+    assert "event: turn_completed" in resumed.text
+
+    history = client.get(base, headers=headers)
+
+    assert history.status_code == 200
+    assert history.json()["turns"][0]["status"] == "COMPLETED"
+    assert history.json()["turns"][0]["assistant_message"] == ("No matching dishes found.")
+
+
+def test_genie_rejects_foreign_event_stream(client, auth_city):
+    from backend.genie.schemas import TurnRequest
+    from backend.genie.state import begin_turn, finish_turn
+
+    first = client.post(
+        "/api/auth/signup",
+        json=signup_data(auth_city),
+    ).json()["token"]
+
+    second = client.post(
+        "/api/auth/signup",
+        json=signup_data(auth_city),
+    ).json()["token"]
+
+    conversation = client.post(
+        "/api/genie/conversations",
+        headers=bearer(first),
+    ).json()
+
+    from uuid import UUID
+
+    conversation_id = UUID(conversation["id"])
+
+    with get_session_factory().begin() as session:
+        principal = authenticate_token(
+            session,
+            first,
+            "api",
+        )
+
+        claim = begin_turn(
+            session,
+            principal.user_id,
+            conversation_id,
+            TurnRequest(
+                client_request_id=uuid4(),
+                message="Hello",
+            ),
+        )
+
+        finish_turn(
+            session,
+            claim.lease,
+            assistant_message="Hello!",
+        )
+
+    result = client.get(
+        f"/api/genie/conversations/{conversation_id}/turns/{claim.turn_id}/events",
+        headers=bearer(second),
+    )
+
+    assert result.status_code == 404
+
+
+def test_genie_api_recovers_expired_execution(client, auth_city):
+    from datetime import timedelta
+    from uuid import UUID
+
+    from backend.genie.schemas import TurnRequest
+    from backend.genie.state import begin_turn, database_now
+    from backend.models import GenieTurn
+
+    token = client.post(
+        "/api/auth/signup",
+        json=signup_data(auth_city),
+    ).json()["token"]
+
+    headers = bearer(token)
+
+    conversation = client.post(
+        "/api/genie/conversations",
+        headers=headers,
+    ).json()
+
+    conversation_id = UUID(conversation["id"])
+
+    with get_session_factory().begin() as session:
+        principal = authenticate_token(session, token, "api")
+
+        claim = begin_turn(
+            session,
+            principal.user_id,
+            conversation_id,
+            TurnRequest(
+                client_request_id=uuid4(),
+                message="Find food",
+            ),
+        )
+
+        turn = session.get(GenieTurn, claim.turn_id)
+        turn.lease_expires_at = database_now(session) - timedelta(seconds=1)
+
+    recovered = client.post(
+        f"/api/genie/conversations/{conversation_id}/turns/{claim.turn_id}/recover",
+        headers=headers,
+    )
+
+    assert recovered.status_code == 200
+    assert recovered.json()["status"] == "INTERRUPTED"

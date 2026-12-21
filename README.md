@@ -161,3 +161,19 @@ MCP endpoint.
 Verify the live model integration:
 
     uv run --locked python -m scripts.genie_model_mcp_smoke
+
+## Genie conversational agent
+
+Genie supports natural-language discovery, multi-turn cart edits,
+clarification, checkout previews, explicit confirmation and tracking.
+
+Conversation events are streamed over authenticated Server-Sent Events,
+including tool starts, results, checkout previews and final responses.
+
+Live verification:
+
+    uv run --locked python -m scripts.genie_conversation_smoke
+    uv run --locked python -m scripts.genie_api_smoke
+
+The verified backend currently has 144 passing automated tests.
+Benchmark evaluation of the supplied intent dataset is still pending.
