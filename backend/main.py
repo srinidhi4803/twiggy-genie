@@ -3,6 +3,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
 from backend.auth.router import install_auth_routes
+from backend.catalogue.router import install_catalogue_routes
 from backend.db import get_engine
 
 
@@ -30,6 +31,7 @@ def create_app() -> FastAPI:
         return {"status": "ready"}
 
     install_auth_routes(app)
+    install_catalogue_routes(app)
 
     return app
 
