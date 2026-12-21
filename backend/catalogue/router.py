@@ -4,11 +4,13 @@ from fastapi import APIRouter, FastAPI, Path, Request
 from fastapi.responses import JSONResponse
 
 from backend.auth.router import Authenticated, Database
+from backend.catalogue.options import router as options_router
 from backend.catalogue.schemas import MenuResult, SearchFilters, SearchResult
 from backend.catalogue.search import get_menu, search_restaurants
 from backend.policies.constraints import PolicyViolation
 
 router = APIRouter(prefix="/api/catalogue", tags=["Catalogue"])
+router.include_router(options_router)
 
 
 @router.post("/search", response_model=SearchResult)

@@ -1,26 +1,264 @@
 @import "tailwindcss";
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  color-scheme: light;
+  --background: #f7f6f0;
+  --foreground: #202b24;
+  --surface: #ffffff;
+  --brand: #245c46;
+  --brand-dark: #194634;
+  --muted: #68756c;
+  --line: #dfe5dd;
 }
 
-@theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
+* {
+  box-sizing: border-box;
 }
 
 body {
+  margin: 0;
   background: var(--background);
   color: var(--foreground);
   font-family: Arial, Helvetica, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+button, input, select, textarea {
+  font: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 3px solid #84b9a0;
+  outline-offset: 2px;
+}
+
+.account-page {
+  min-height: 100dvh;
+  padding: 40px 16px;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+}
+
+.account-shell {
+  width: 100%;
+  max-width: 480px;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  font-size: 24px;
+  font-weight: 750;
+  letter-spacing: -0.8px;
+  margin-bottom: 30px;
+}
+
+.brand-mark {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border-radius: 15px;
+  background: var(--brand);
+  color: white;
+  font-size: 24px;
+}
+
+.account-card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 24px;
+  padding: 30px;
+  box-shadow: 0 12px 40px #263f2910;
+}
+
+.account-heading {
+  margin-bottom: 24px;
+}
+
+.account-heading h1 {
+  font-size: 29px;
+  line-height: 1.2;
+  font-weight: 750;
+  letter-spacing: -1px;
+  margin-bottom: 8px;
+}
+
+.account-heading p,
+.field small {
+  color: var(--muted);
+  line-height: 1.55;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0 0 18px;
+  min-width: 0;
+  border: 0;
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.field legend {
+  margin-bottom: 10px;
+}
+
+.field small {
+  font-weight: 400;
+  font-size: 12px;
+}
+
+.field > input,
+.field > select {
+  border: 1px solid var(--line);
+  background: #fcfdfb;
+  border-radius: 11px;
+  padding: 12px 14px;
+  width: 100%;
+  color: var(--foreground);
+}
+
+.choice-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.choice {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 9px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.choice.selected {
+  border-color: var(--brand);
+  background: #e7f2ec;
+  color: var(--brand);
+}
+
+.choice input {
+  accent-color: var(--brand);
+}
+
+.allergen {
+  text-transform: capitalize;
+}
+
+.primary-button,
+.secondary-button {
+  border-radius: 11px;
+  padding: 12px 16px;
+  font-weight: 650;
+  width: 100%;
+}
+
+.primary-button {
+  color: white;
+  background: var(--brand);
+  border: 1px solid var(--brand);
+}
+
+.primary-button:hover:not(:disabled) {
+  background: var(--brand-dark);
+}
+
+.secondary-button {
+  margin-top: 12px;
+  border: 1px solid var(--line);
+  background: transparent;
+}
+
+.secondary-button:hover:not(:disabled) {
+  background: #f3f6f2;
+}
+
+.account-switch {
+  text-align: center;
+  color: var(--muted);
+  font-size: 14px;
+  margin-top: 22px;
+}
+
+.account-switch button {
+  padding: 0;
+  color: var(--brand);
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.form-error,
+.form-success {
+  border-radius: 10px;
+  padding: 12px;
+  margin-bottom: 15px;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.form-error {
+  background: #fdf0ed;
+  color: #9e3123;
+}
+
+.form-success {
+  background: #e6f2eb;
+  color: var(--brand-dark);
+}
+
+.simulation-note {
+  text-align: center;
+  margin: 20px 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.loading-page {
+  min-height: 100dvh;
+  display: grid;
+  place-content: center;
+  text-align: center;
+  gap: 12px;
+  padding: 20px;
+}
+
+.notification {
+  padding: 12px;
+  background: #fdf0ed;
+  text-align: center;
+  color: #9e3123;
+}
+
+@media (max-width: 480px) {
+  .account-page {
+    padding-top: 22px;
+  }
+
+  .account-card {
+    padding: 22px;
+    border-radius: 18px;
+  }
 }

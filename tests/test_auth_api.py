@@ -534,3 +534,20 @@ def test_genie_api_recovers_expired_execution(client, auth_city):
 
     assert recovered.status_code == 200
     assert recovered.json()["status"] == "INTERRUPTED"
+
+
+def test_public_catalogue_options(client, auth_city):
+    response = client.get("/api/catalogue/options")
+
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+
+    data = response.json()
+
+    assert set(data) == {"cities", "allergens"}
+
+    city = next(item for item in data["cities"] if item["name"] == auth_city)
+
+    assert city["latitude"] == pytest.approx(17.4)
+    assert city["longitude"] == pytest.approx(78.4)
+    assert data["allergens"] == sorted(set(data["allergens"]))
