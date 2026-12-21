@@ -23,6 +23,7 @@ class Cart(Base):
     __tablename__ = "carts"
 
     __table_args__ = (
+        UniqueConstraint("id", "user_id", name="uq_cart_id_user"),
         UniqueConstraint("id", "restaurant_id", name="uq_cart_id_restaurant"),
         CheckConstraint("version >= 1", name="ck_cart_version"),
         CheckConstraint(
