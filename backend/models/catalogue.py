@@ -11,6 +11,7 @@ from sqlalchemy import (
     String,
     Table,
     Text,
+    UniqueConstraint,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -75,6 +76,7 @@ class Dish(Base):
     __tablename__ = "dishes"
 
     __table_args__ = (
+        UniqueConstraint("id", "restaurant_id", name="uq_dish_id_restaurant"),
         CheckConstraint(
             "veg_type IN ('veg', 'egg', 'nonveg')",
             name="ck_dish_veg_type",
