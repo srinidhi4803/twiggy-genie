@@ -43,7 +43,16 @@ def filtered_menu(
 
 
 async def policy_error_handler(_request: Request, exc: PolicyViolation):
-    status = 404 if exc.code in {"RESTAURANT_NOT_FOUND", "PROFILE_NOT_FOUND"} else 422
+    if exc.code in {
+        "RESTAURANT_NOT_FOUND",
+        "PROFILE_NOT_FOUND",
+        "ORDER_NOT_FOUND",
+    }:
+        status = 404
+    elif exc.code == "ORDER_CANNOT_CANCEL":
+        status = 409
+    else:
+        status = 422
 
     return JSONResponse(
         status_code=status,

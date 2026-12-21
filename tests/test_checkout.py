@@ -21,6 +21,7 @@ from backend.models import (
     UserProfile,
 )
 from backend.orders.checkout import order_view, place_order
+from backend.orders.lifecycle import advance_due_orders
 
 
 @pytest.fixture
@@ -406,3 +407,216 @@ def test_concurrent_checkout_creates_one_order(client, checkout_data):
     assert sorted(result.replayed for result in results) == [False, True]
 
     assert count_orders(user_id) == 1
+
+
+def create_test_order(client, checkout_data):
+    city, _, dish_id, _ = checkout_data
+
+    headers, user_id = signup(client, city)
+
+    preview = prepare(client, headers, dish_id)
+    response = place(client, headers, preview["confirmation_id"])
+
+    assert response.status_code == 200
+
+    return headers, user_id, response.json()
+
+
+def test_order_tracking_ownership(client, checkout_data):
+    headers, _, order = create_test_order(client, checkout_data)
+
+    other_headers, _ = signup(client, checkout_data[0])
+
+    path = f"/api/orders/{order['order_id']}"
+
+    assert client.get(path).status_code == 401
+
+    own = client.get(path, headers=headers)
+
+    assert own.status_code == 200
+    assert own.json()["order_id"] == order["order_id"]
+    assert own.json()["total_paise"] == 12500
+
+    foreign = client.get(path, headers=other_headers)
+
+    assert foreign.status_code == 404
+    assert foreign.json()["detail"]["code"] == "ORDER_NOT_FOUND"
+
+    foreign_cancel = client.post(
+        f"{path}/cancel",
+        headers=other_headers,
+    )
+
+    assert foreign_cancel.status_code == 404
+    assert foreign_cancel.json()["detail"]["code"] == "ORDER_NOT_FOUND"
+
+
+def test_order_lifecycle_recovers_after_downtime(client, checkout_data):
+    headers, _, order = create_test_order(client, checkout_data)
+
+    order_id = UUID(order["order_id"])
+
+    with get_session_factory().begin() as session:
+        stored = session.get(Order, order_id)
+        first_transition = stored.next_transition_at
+
+        advance_due_orders(
+            session,
+            now=first_transition + timedelta(seconds=1),
+        )
+
+    path = f"/api/orders/{order_id}"
+
+    accepted = client.get(path, headers=headers)
+
+    assert accepted.status_code == 200
+    assert accepted.json()["status"] == "ACCEPTED"
+
+    # A new transaction simulates a restarted worker.
+    with get_session_factory().begin() as session:
+        advance_due_orders(
+            session,
+            now=first_transition + timedelta(seconds=120),
+        )
+
+    finished = client.get(path, headers=headers)
+
+    assert finished.status_code == 200
+
+    result = finished.json()
+
+    assert result["status"] == "DELIVERED"
+
+    assert [event["status"] for event in result["timeline"]] == [
+        "PLACED",
+        "ACCEPTED",
+        "PREPARING",
+        "OUT_FOR_DELIVERY",
+        "DELIVERED",
+    ]
+
+    times = [datetime.fromisoformat(event["occurred_at"]) for event in result["timeline"]]
+
+    assert times == sorted(times)
+    assert len(set(times)) == 5
+
+    with get_session_factory()() as session:
+        stored = session.get(Order, order_id)
+
+        assert stored.next_transition_at is None
+
+
+def test_order_cancellation_is_idempotent(client, checkout_data):
+    headers, _, order = create_test_order(client, checkout_data)
+
+    order_id = UUID(order["order_id"])
+
+    # Keep the order in its cancellation window deterministically.
+    with get_session_factory().begin() as session:
+        stored = session.get(Order, order_id)
+        stored.next_transition_at = datetime.now(UTC) + timedelta(minutes=5)
+
+    path = f"/api/orders/{order_id}/cancel"
+
+    assert client.post(path).status_code == 401
+
+    cancelled = client.post(path, headers=headers)
+
+    assert cancelled.status_code == 200
+    assert cancelled.json()["status"] == "CANCELLED"
+
+    again = client.post(path, headers=headers)
+
+    assert again.status_code == 200
+    assert again.json()["status"] == "CANCELLED"
+
+    with get_session_factory().begin() as session:
+        advance_due_orders(
+            session,
+            now=datetime.now(UTC) + timedelta(minutes=10),
+        )
+
+        stored = session.get(Order, order_id)
+
+        assert stored.status == "CANCELLED"
+        assert stored.next_transition_at is None
+
+        result = order_view(session, stored)
+
+        assert [event.status for event in result.timeline] == [
+            "PLACED",
+            "CANCELLED",
+        ]
+
+
+def test_cancellation_after_preparation_is_rejected(client, checkout_data):
+    headers, _, order = create_test_order(client, checkout_data)
+
+    order_id = UUID(order["order_id"])
+
+    with get_session_factory().begin() as session:
+        stored = session.get(Order, order_id)
+
+        advance_due_orders(
+            session,
+            now=stored.next_transition_at + timedelta(seconds=6),
+        )
+
+    response = client.post(
+        f"/api/orders/{order_id}/cancel",
+        headers=headers,
+    )
+
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "ORDER_CANNOT_CANCEL"
+
+    tracked = client.get(
+        f"/api/orders/{order_id}",
+        headers=headers,
+    )
+
+    assert tracked.json()["status"] in {
+        "PREPARING",
+        "OUT_FOR_DELIVERY",
+        "DELIVERED",
+    }
+
+    assert "CANCELLED" not in [event["status"] for event in tracked.json()["timeline"]]
+
+
+def test_concurrent_lifecycle_workers(client, checkout_data):
+    _, _, order = create_test_order(client, checkout_data)
+
+    order_id = UUID(order["order_id"])
+
+    with get_session_factory()() as session:
+        stored = session.get(Order, order_id)
+
+        future = stored.created_at + timedelta(minutes=5)
+
+    barrier = Barrier(2)
+
+    def worker():
+        with get_session_factory().begin() as session:
+            barrier.wait(timeout=10)
+
+            return advance_due_orders(session, now=future)
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        list(executor.map(lambda _: worker(), range(2)))
+
+    with get_session_factory()() as session:
+        stored = session.get(Order, order_id)
+
+        assert stored.status == "DELIVERED"
+        assert stored.next_transition_at is None
+
+        result = order_view(session, stored)
+
+        assert [event.status for event in result.timeline] == [
+            "PLACED",
+            "ACCEPTED",
+            "PREPARING",
+            "OUT_FOR_DELIVERY",
+            "DELIVERED",
+        ]

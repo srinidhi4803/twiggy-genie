@@ -281,10 +281,12 @@ def place_order(
     # Safe retries return the existing order, never a second order.
     if confirmation.consumed_at is not None:
         existing = session.scalar(
-            select(Order).where(
+            select(Order)
+            .where(
                 Order.confirmation_digest == confirmation.token_digest,
                 Order.user_id == user_id,
             )
+            .with_for_update(read=True)
         )
 
         if existing is None:
