@@ -49,10 +49,15 @@ jobs:
         run: uv sync --locked --python 3.11
 
       - name: Check formatting
-        run: uv run --locked ruff format --check backend tests
+        run: uv run --locked ruff format --check backend tests migrations
 
       - name: Check code quality
-        run: uv run --locked ruff check backend tests
+        run: uv run --locked ruff check backend tests migrations
+
+      - name: Apply and verify database migrations
+        run: |
+          uv run --locked alembic upgrade head
+          uv run --locked alembic check
 
       - name: Run automated tests
         run: uv run --locked pytest -q -W error
