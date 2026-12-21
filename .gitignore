@@ -1,0 +1,35 @@
+# Secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+
+# Frontend
+node_modules/
+.next/
+dist/
+coverage/
+
+# Private datasets and generated data
+data/raw/
+data/generated/
+*.sqlite
+*.db
+
+# Logs and local files
+*.log
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
