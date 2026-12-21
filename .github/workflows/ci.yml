@@ -1,0 +1,58 @@
+name: Backend CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: twiggy_ci
+          POSTGRES_PASSWORD: ci_only_password
+          POSTGRES_DB: twiggy_ci
+        ports:
+          - 55432:5432
+        options: >-
+          --health-cmd "pg_isready -U twiggy_ci -d twiggy_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      DATABASE_URL: postgresql+psycopg://twiggy_ci:ci_only_password@127.0.0.1:55432/twiggy_ci
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Install UV
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
+        with:
+          version: "0.14.0"
+
+      - name: Install Python
+        run: uv python install 3.11
+
+      - name: Install locked dependencies
+        run: uv sync --locked --python 3.11
+
+      - name: Check formatting
+        run: uv run --locked ruff format --check backend tests
+
+      - name: Check code quality
+        run: uv run --locked ruff check backend tests
+
+      - name: Run automated tests
+        run: uv run --locked pytest -q -W error
