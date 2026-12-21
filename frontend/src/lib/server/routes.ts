@@ -1,0 +1,114 @@
+import "server-only";
+
+import { GatewayError } from "./backend";
+
+const UUID =
+  "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}";
+
+const RESTAURANT = "[A-Za-z0-9_-]{1,16}";
+const conversation = `genie/conversations/${UUID}`;
+const turn = `${conversation}/turns/${UUID}`;
+
+interface Rule {
+  method: string;
+  pattern: RegExp;
+  streaming?: boolean;
+}
+
+const rules: Rule[] = [
+  { method: "PUT", pattern: /^auth\/profile$/ },
+
+  { method: "GET", pattern: /^cart$/ },
+  { method: "POST", pattern: /^cart\/items$/ },
+  { method: "PATCH", pattern: /^cart$/ },
+
+  { method: "POST", pattern: /^catalogue\/search$/ },
+
+  {
+    method: "GET",
+    pattern: new RegExp(
+      `^catalogue/restaurants/${RESTAURANT}/menu$`,
+    ),
+  },
+  {
+    method: "POST",
+    pattern: new RegExp(
+      `^catalogue/restaurants/${RESTAURANT}/menu/search$`,
+    ),
+  },
+
+  {
+    method: "GET",
+    pattern: new RegExp(`^orders/${UUID}$`),
+  },
+  {
+    method: "POST",
+    pattern: new RegExp(`^orders/${UUID}/cancel$`),
+  },
+
+  { method: "GET", pattern: /^genie\/conversations$/ },
+  { method: "POST", pattern: /^genie\/conversations$/ },
+
+  {
+    method: "GET",
+    pattern: new RegExp(`^${conversation}$`),
+  },
+  {
+    method: "POST",
+    pattern: new RegExp(`^${conversation}/turns$`),
+  },
+  {
+    method: "GET",
+    pattern: new RegExp(`^${turn}$`),
+  },
+  {
+    method: "GET",
+    pattern: new RegExp(`^${turn}/events$`),
+    streaming: true,
+  },
+  {
+    method: "POST",
+    pattern: new RegExp(`^${turn}/recover$`),
+  },
+];
+
+export function resolveRoute(
+  method: string,
+  segments: string[],
+) {
+  const path = segments.join("/");
+
+  const rule = rules.find(
+    (candidate) =>
+      candidate.method === method &&
+      candidate.pattern.test(path),
+  );
+
+  if (!rule) {
+    throw new GatewayError(
+      "ENDPOINT_NOT_ALLOWED",
+      "Endpoint not found.",
+      404,
+    );
+  }
+
+  return {
+    path: `/api/${path}`,
+    streaming: rule.streaming === true,
+  };
+}
+
+export function validateCursor(value: string): string {
+  if (
+    !/^\d{1,16}$/.test(value) ||
+    !Number.isSafeInteger(Number(value))
+  ) {
+    throw new GatewayError(
+      "INVALID_EVENT_CURSOR",
+      "Invalid event cursor.",
+      400,
+    );
+  }
+
+  return String(Number(value));
+}
