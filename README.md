@@ -146,3 +146,18 @@ GENIE_CONFIRMATION_KEY in the local .env file.
 
 LLM orchestration, web application and intent evaluation remain
 the next implementation milestones.
+
+## LLM providers
+
+Genie supports Groq and Google Gemini through a common model interface.
+The current verified default is GPT-OSS 120B through Groq.
+
+Provider credentials are configured locally and excluded from Git.
+
+The model requests tools through native function calling. Actual tool
+execution is controlled by the application and uses the authenticated
+MCP endpoint.
+
+Verify the live model integration:
+
+    uv run --locked python -m scripts.genie_model_mcp_smoke
