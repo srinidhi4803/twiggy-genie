@@ -1,41 +1,81 @@
 # System Architecture
 
-## Design principles
+## Design
 
-- Shared commerce engine behind all client interfaces.
-- Deterministic filtering before recommendation ranking.
-- Server-side enforcement of dietary and allergen constraints.
-- Per-user authentication and resource isolation.
-- Transactional checkout with expiring confirmation IDs.
-- Evaluation-driven AI agent development.
+Modular monolith with shared commerce services backed by PostgreSQL.
 
-## Logical components
+    External MCP clients -> Authenticated MCP gateway
+    Genie agent (planned) -> Authenticated MCP gateway
+    Web application (planned) -> REST API
 
-1. Commerce API and domain services
-2. Authenticated MCP server
-3. Stateful Genie agent
-4. Next.js web application
-5. PostgreSQL persistence
-6. Persistent order simulation worker
-7. Automated evaluation framework
+    MCP gateway / REST API
+            |
+    Shared domain services
+            |
+    Deterministic commerce guardrails
+            |
+    PostgreSQL <- Persistent order worker
 
-## Required MCP tools
+## Identity
 
-- search_restaurants
-- get_menu
-- add_to_cart
-- view_cart
-- preview_order
-- place_order
-- track_order
-- cancel_order
+API and MCP token audiences are distinct.
+Tokens are stored as hashes and validated per request.
+All resources are scoped to the authenticated user.
 
-## Required endpoints
+## Catalogue and ranking
 
-- /mcp
-- POST /api/eval/token
+The supplied catalogue is validated before transactional ingestion.
+Diet, allergens, location, availability, budget and ETA are enforced
+before recommendation ranking.
 
-## Architecture status
+Raw restaurant descriptions are untrusted data and are excluded from
+recommendation tool results.
 
-Initial design. Detailed schemas and policies will be
-finalized after inspecting the supplied challenge dataset.
+## Cart
+
+Cart edits are transactional and versioned.
+Composite foreign keys enforce single-restaurant cart integrity.
+Database locks protect concurrent modifications.
+
+## Checkout
+
+Opaque confirmation IDs expire after five minutes and bind to the
+user, cart and exact checkout snapshot.
+
+Placement revalidates the snapshot and applicable restrictions.
+Order creation, confirmation consumption and cart clearing execute
+in one transaction.
+
+High-value orders require independent approval.
+
+## Order simulator
+
+Order state and next transition time persist in PostgreSQL.
+The worker uses row locking and SKIP LOCKED to process due orders.
+Missed transitions are recovered after downtime.
+
+Cancellation is permitted before preparation begins.
+Lifecycle timings are accelerated for demonstration.
+
+## MCP
+
+The official SDK provides typed schemas and Streamable HTTP.
+An ASGI gateway authenticates every HTTP exchange.
+
+Request-local identities are passed into shared commerce services.
+Tools execute inside isolated database transactions.
+
+Independent high-value approval is not exposed as an MCP tool.
+
+## Remaining milestones
+
+1. Persistent Genie conversation state and orchestration.
+2. LLM integration and explicit consent enforcement.
+3. Streaming web UI with live cart and tool activity.
+4. End-to-end intent evaluations and deployment.
+
+## Verification
+
+- 92 automated tests
+- Live official SDK verification using both protocol generations
+- Independent official MCP Inspector verification

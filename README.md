@@ -1,22 +1,129 @@
 # Twiggy Genie
 
-An AI-native food ordering platform providing authenticated
-commerce tools through the Model Context Protocol (MCP).
+AI-native food ordering through the Model Context Protocol (MCP).
 
-## Components
+## Implemented
 
-- Commerce API
-- Remote MCP Server
-- Genie AI Agent
-- Web Application
-- Automated Evaluation Framework
+- FastAPI commerce API and PostgreSQL persistence
+- Secure authentication and per-user resource isolation
+- Validated catalogue ingestion: 120 restaurants and 3000 dishes
+- Constraint-aware search and delivery ETA calculation
+- Transactional carts and atomic cart edits
+- Secure, expiring checkout confirmations
+- Independent approval for orders above INR 2000
+- Persistent order lifecycle simulator
+- Authenticated server using the official MCP Python SDK
 
-## Technology
+Genie agent, frontend, intent evaluations and deployment are in progress.
 
-Python, FastAPI, PostgreSQL, SQLAlchemy, Alembic,
-MCP Python SDK, Next.js, TypeScript and Docker.
+## Local setup
 
-## Status
+Requirements: Python 3.11, UV and Docker.
 
-Architecture and project foundation initialized.
-Implementation is in progress.
+Copy .env.example to .env and configure matching database credentials.
+
+    docker compose up -d --wait
+    uv sync --locked
+    uv run --locked alembic upgrade head
+
+Extract the supplied dataset into data/raw/twiggy_genie_v1.
+
+    uv run --locked python -m backend.catalogue.ingestion --source data/raw/twiggy_genie_v1
+
+Start the application:
+
+    uv run --locked uvicorn backend.main:app --host 127.0.0.1 --port 8000
+
+Start the order worker in a separate terminal:
+
+    uv run --locked python -m backend.orders.worker
+
+API documentation: http://127.0.0.1:8000/docs
+
+## MCP connection
+
+- Endpoint: http://127.0.0.1:8000/mcp
+- Transport: Streamable HTTP
+- Authentication: Authorization: Bearer TOKEN
+- Official MCP Python SDK 2.4.0
+
+### Evaluation token
+
+POST /api/eval/token with a JSON profile:
+
+    {
+      "diet": "veg",
+      "allergens": ["peanut"],
+      "city": "Bengaluru",
+      "budget": 300
+    }
+
+The endpoint creates a fresh user and returns only the token field.
+Pass the returned token in the MCP Authorization header.
+
+PowerShell example:
+
+    $response = Invoke-RestMethod -Uri "http://127.0.0.1:8000/api/eval/token" -Method Post -ContentType "application/json" -Body '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":300}'
+    $token = $response.token
+
+Never commit tokens to Git.
+
+### MCP tools
+
+| Tool | Purpose |
+| --- | --- |
+| search_restaurants | Find eligible restaurants and dishes |
+| get_menu | Retrieve eligible menu dishes |
+| add_to_cart | Add a validated dish |
+| view_cart | Retrieve current cart |
+| update_cart | Change quantity, remove, replace or clear |
+| preview_order | Generate checkout confirmation |
+| place_order | Place a confirmed order |
+| track_order | Retrieve order timeline |
+| cancel_order | Cancel an eligible order |
+
+All tools have typed inputs and structured outputs.
+
+### Client verification
+
+Verified with the official Python SDK using modern and legacy protocols,
+and official MCP Inspector CLI 2.20.0.
+
+The supplied catalogue returned D2114, Mysore Masala Dosa (Regular),
+at INR 272 with a simulated 20-minute ETA under vegetarian, peanut
+exclusion and INR 300 constraints.
+
+    uv run --locked python -m scripts.mcp_live_smoke
+
+On Windows, the Inspector smoke test requires Node 22.23.4 and
+Inspector 2.20.0 inside data/generated/mcp-inspector.
+
+    uv run --locked python -m scripts.mcp_inspector_smoke
+
+Both scripts start a real local HTTP server and clean up temporary users.
+
+### Security boundaries
+
+MCP bearer credentials are verified on every HTTP exchange.
+User identities are never accepted as tool arguments.
+
+Checkout confirmation IDs are bound to the user, cart and checkout
+snapshot, and expire after five minutes.
+
+External MCP clients must obtain user consent before calling place_order.
+Genie will enforce this consent boundary in its own orchestration.
+
+The integration uses pre-issued bearer tokens, not full OAuth discovery.
+Public deployment requires HTTPS and appropriate host/origin configuration.
+
+## Testing
+
+    uv run --locked ruff check backend tests migrations scripts
+    uv run --locked pytest -q -W error
+    uv run --locked alembic check
+
+Verified: 92 automated tests pass.
+
+CI uses synthetic fixtures. Live smoke tests require the supplied catalogue.
+
+See ARCHITECTURE.md for the system design.

@@ -1,6 +1,6 @@
 from functools import lru_cache
 
-from pydantic import SecretStr
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -12,6 +12,19 @@ class Settings(BaseSettings):
     )
 
     database_url: SecretStr
+
+    mcp_allowed_hosts: list[str] = Field(
+        default_factory=lambda: [
+            "127.0.0.1",
+            "127.0.0.1:*",
+            "localhost",
+            "localhost:*",
+            "[::1]",
+            "[::1]:*",
+        ]
+    )
+
+    mcp_allowed_origins: list[str] = Field(default_factory=list)
 
 
 @lru_cache

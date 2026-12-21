@@ -1,16 +1,28 @@
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI, HTTPException
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
+from starlette.routing import Route
 
 from backend.auth.router import install_auth_routes
 from backend.cart.router import install_cart_routes
 from backend.catalogue.router import install_catalogue_routes
 from backend.db import get_engine
+from backend.mcp.server import create_mcp_transport
 from backend.orders.router import install_order_routes
 
 
 def create_app() -> FastAPI:
+    mcp_server, mcp_transport = create_mcp_transport()
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        async with mcp_server.session_manager.run():
+            yield
+
     app = FastAPI(
+        lifespan=lifespan,
         title="Twiggy Genie Commerce API",
         version="0.1.0",
     )
@@ -36,6 +48,8 @@ def create_app() -> FastAPI:
     install_catalogue_routes(app)
     install_cart_routes(app)
     install_order_routes(app)
+
+    app.router.routes.append(Route("/mcp", endpoint=mcp_transport, name="mcp"))
 
     return app
 
