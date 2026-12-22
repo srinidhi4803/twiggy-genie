@@ -5,6 +5,7 @@ from sqlalchemy import select
 from backend.cart.service import lock_cart, lock_profile
 from backend.genie.consent import active_checkout, close_checkout
 from backend.genie.executor import model_safe_result
+from backend.genie.plan_state import evolve
 from backend.genie.schemas import ConversationContext
 from backend.genie.state import (
     GenieError,
@@ -332,6 +333,28 @@ def recover_expired_turn(
         }
     ):
         close_checkout(record, "INVALIDATED", database_now(session))
+
+    execution = context.intent_execution
+
+    # The existing commerce journal is reconciled above.
+    # Discard interrupted graph progress rather than replaying it.
+    if execution is not None and execution.status in {
+        "READY",
+        "RUNNING",
+        "WAITING_FOR_INPUT",
+        "REPLAN_REQUIRED",
+        "RECONCILIATION_REQUIRED",
+    }:
+        context.intent_execution = evolve(
+            execution,
+            status="ABANDONED",
+            failure_code=None,
+            pending=None,
+            selected_option=None,
+            selected_cart_version=None,
+            clarification_answer=None,
+        )
+        context.pending_clarification = None
 
     conversation.context_state = context.model_dump(mode="json")
     conversation.context_version += 1

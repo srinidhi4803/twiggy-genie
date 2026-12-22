@@ -2,6 +2,7 @@ import asyncio
 import json
 from dataclasses import dataclass
 
+from backend.config import get_settings
 from backend.db import get_session_factory
 from backend.genie.agent_loop import AgentResult, run_model_loop
 from backend.genie.consent import (
@@ -34,6 +35,7 @@ from backend.genie.state import (
     renew_lease,
     unresolved_mutations,
 )
+from backend.genie.structured_controller import run_structured_workflow
 from backend.models import UserProfile
 
 
@@ -180,7 +182,18 @@ def persist_result(lease, result, usage=None):
     with get_session_factory().begin() as session:
         conversation, turn = fenced_turn(session, lease)
 
-        if result.kind == "RECOVERY_REQUIRED" or unresolved_mutations(session, turn):
+        context = ConversationContext.model_validate(conversation.context_state)
+
+        graph_unresolved = (
+            context.intent_execution is not None
+            and context.intent_execution.status in {"RUNNING", "RECONCILIATION_REQUIRED"}
+        )
+
+        if (
+            result.kind == "RECOVERY_REQUIRED"
+            or graph_unresolved
+            or unresolved_mutations(session, turn)
+        ):
             return TurnExecution(
                 status="RUNNING",
                 kind="RECOVERY_REQUIRED",
@@ -189,8 +202,6 @@ def persist_result(lease, result, usage=None):
                     "It will not be repeated automatically."
                 ),
             )
-
-        context = ConversationContext.model_validate(conversation.context_state)
 
         failed = result.kind in {
             "MODEL_ERROR",
@@ -265,9 +276,13 @@ async def run_turn(
     model_factory=None,
     connector=None,
     cipher=None,
+    structured_workflows=None,
 ):
     model_factory = model_factory or open_model_session
     connector = connector or connect_for_turn
+
+    if structured_workflows is None:
+        structured_workflows = get_settings().genie_structured_workflows
 
     result = None
     usage = None
@@ -342,6 +357,14 @@ async def run_turn(
                             kind="TOOL_ERROR",
                             text=tool_error_summary(outcome.error_code),
                         )
+                elif structured_workflows:
+                    result, usage = await run_structured_workflow(
+                        lease,
+                        executor,
+                        user_prompt,
+                        model_factory,
+                    )
+
                 else:
                     tools = [
                         *executor.model_tools(),

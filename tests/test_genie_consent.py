@@ -1126,3 +1126,115 @@ def test_explicit_preview_rejects_confirmation_parameters():
             action="PREVIEW_CHECKOUT",
             message="Confirm order",
         )
+
+
+@pytest.mark.parametrize(
+    "state",
+    ["READY", "RUNNING", "RECONCILIATION_REQUIRED"],
+)
+def test_interrupted_structured_plan_is_not_replayed(checkout_data, state):
+    from backend.genie.intents import IntentPlan
+    from backend.genie.plan_state import (
+        IntentExecution,
+        fail_step,
+        start_step,
+    )
+    from backend.genie.schemas import ConversationContext
+    from backend.genie.structured_controller import persist_progress
+    from backend.models import GenieConversation
+
+    user_id, _, _, _ = checkout_data
+
+    with get_session_factory().begin() as session:
+        conversation_id = create_conversation(session, user_id).id
+
+    lease = start_turn(user_id, conversation_id, "show my cart")
+
+    execution = IntentExecution(
+        plan=IntentPlan.model_validate(
+            {
+                "steps": [
+                    {
+                        "id": "view",
+                        "action": {"kind": "cart.view"},
+                    }
+                ],
+            }
+        ),
+    )
+
+    if state != "READY":
+        execution = start_step(execution, "view")
+
+    if state == "RECONCILIATION_REQUIRED":
+        execution = fail_step(
+            execution,
+            code="UNKNOWN_OUTCOME",
+            uncertain=True,
+        )
+
+    persist_progress(lease, execution)
+
+    expire_execution(lease)
+
+    recovered = recover_execution(lease)
+
+    assert recovered["status"] == "INTERRUPTED"
+
+    with get_session_factory().begin() as session:
+        conversation = session.get(GenieConversation, conversation_id)
+
+        context = ConversationContext.model_validate(conversation.context_state)
+
+        assert context.intent_execution.status == "ABANDONED"
+        assert context.intent_execution.pending is None
+        assert context.intent_execution.failure_code is None
+
+    assert recover_execution(lease)["replayed"] is True
+
+
+def test_running_structured_plan_prevents_turn_finalization(checkout_data):
+    from backend.genie.agent_loop import AgentResult
+    from backend.genie.controller import persist_result
+    from backend.genie.intents import IntentPlan
+    from backend.genie.plan_state import IntentExecution, start_step
+    from backend.genie.structured_controller import persist_progress
+
+    user_id, _, _, _ = checkout_data
+
+    with get_session_factory().begin() as session:
+        conversation_id = create_conversation(session, user_id).id
+
+    lease = start_turn(user_id, conversation_id, "show my cart")
+
+    execution = start_step(
+        IntentExecution(
+            plan=IntentPlan.model_validate(
+                {
+                    "steps": [
+                        {
+                            "id": "action",
+                            "action": {"kind": "cart.view"},
+                        }
+                    ],
+                }
+            )
+        ),
+        "action",
+    )
+
+    persist_progress(lease, execution)
+
+    result = persist_result(
+        lease,
+        AgentResult(
+            kind="EXECUTION_ERROR",
+            text="Interrupted graph execution.",
+        ),
+    )
+
+    assert result.status == "RUNNING"
+    assert result.kind == "RECOVERY_REQUIRED"
+
+    expire_execution(lease)
+    assert recover_execution(lease)["status"] == "INTERRUPTED"

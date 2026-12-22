@@ -14,6 +14,7 @@ class Settings(BaseSettings):
     database_url: SecretStr
     genie_confirmation_key: SecretStr | None = None
 
+    genie_structured_workflows: bool = False
     genie_model_provider: str = "groq"
     genie_model_name: str = "openai/gpt-oss-120b"
     gemini_api_key: SecretStr | None = None

@@ -1,0 +1,385 @@
+import asyncio
+import json
+from datetime import timedelta
+
+from backend.auth.schemas import ProfileConstraints
+from backend.cart.service import view_cart
+from backend.db import get_session_factory
+from backend.genie.agent_loop import AgentResult, finish_from_evidence
+from backend.genie.intent_resolver import resolve_turn
+from backend.genie.plan_actions import CommercePlanDriver
+from backend.genie.plan_graph import run_plan
+from backend.genie.plan_state import (
+    IntentExecution,
+    PendingInteraction,
+    StepReceipt,
+    complete_step,
+    offer_interaction,
+    resolve_choice,
+    start_step,
+)
+from backend.genie.responses import (
+    cart_summary,
+    money,
+    preview_summary,
+    tool_error_summary,
+)
+from backend.genie.schemas import ConversationContext, TurnRequest
+from backend.genie.semantic_interpreter import SemanticRequest, interpret_request
+from backend.genie.state import database_now, fenced_turn, renew_lease
+
+# Semantic discovery is enabled first. Proposed model mutations
+# need an independent authorization boundary before activation.
+SEMANTIC_ACTIONS = {
+    "discovery.search",
+    "discovery.recommend",
+    "discovery.guided",
+    "cart.view",
+    "conversation.clarify",
+    "conversation.help",
+    "conversation.out_of_scope",
+    "preferences.view",
+}
+
+
+def read_snapshot(lease):
+    with get_session_factory().begin() as session:
+        conversation, turn = fenced_turn(session, lease)
+
+        context = ConversationContext.model_validate(conversation.context_state)
+
+        request = TurnRequest(
+            client_request_id=turn.client_request_id,
+            message=turn.user_message,
+        )
+
+        # Internal authoritative context read, not a commerce mutation.
+        cart = view_cart(session, lease.user_id)
+
+        now = database_now(session)
+
+        renew_lease(session, lease)
+
+        return request, context, cart, now
+
+
+def persist_progress(lease, execution):
+    with get_session_factory().begin() as session:
+        conversation, _ = fenced_turn(session, lease)
+
+        # Reload current context to preserve changes made by MCP tools.
+        context = ConversationContext.model_validate(conversation.context_state)
+
+        context.intent_execution = execution
+
+        conversation.context_state = context.model_dump(mode="json")
+        conversation.context_version += 1
+
+        renew_lease(session, lease)
+
+
+def render_execution(result):
+    execution = result["execution"]
+
+    successful = [step for step in result["results"] if step.outcome.ok]
+
+    cart_updates = [step for step in successful if step.tool in {"add_to_cart", "update_cart"}]
+
+    if execution.status == "RECONCILIATION_REQUIRED":
+        return AgentResult(
+            kind="RECOVERY_REQUIRED",
+            text="An operation requires verification. It will not be repeated automatically.",
+        )
+
+    if execution.status == "WAITING_FOR_INPUT":
+        pending = execution.pending
+        lines = [pending.question]
+
+        for index, option in enumerate(pending.options, start=1):
+            lines.append(f"{index}. {option.label}")
+
+        if cart_updates:
+            lines.insert(
+                0,
+                cart_summary(cart_updates[-1].outcome.data),
+            )
+
+        return AgentResult(
+            kind="CLARIFICATION",
+            text="\n\n".join(lines),
+        )
+
+    notices = [receipt.notice for receipt in execution.receipts if receipt.notice]
+
+    if execution.status == "FAILED":
+        message = tool_error_summary(execution.failure_code)
+
+        if execution.failure_code == "NO_ELIGIBLE_DISH":
+            message = "I couldn't find an eligible dish within your requirements."
+
+        elif execution.failure_code == "CART_EMPTY":
+            message = "Your cart is empty. Which dish would you like to order?"
+
+        elif execution.failure_code == "ITEM_NOT_IN_CART":
+            message = "I couldn't identify that item in your cart."
+
+        elif execution.failure_code == "INVALID_QUANTITY":
+            message = "That quantity change is not valid."
+
+        elif execution.failure_code == "UNSUPPORTED_PLAN_ACTION":
+            message = "This action is not enabled in the structured workflow yet."
+
+        if cart_updates:
+            message = cart_summary(cart_updates[-1].outcome.data) + "\n\n" + message
+
+        if notices:
+            message = "\n\n".join([*notices, message])
+
+        return AgentResult(kind="TOOL_ERROR", text=message)
+
+    if execution.status != "COMPLETED":
+        return AgentResult(
+            kind="EXECUTION_ERROR",
+            text="The request could not be completed safely.",
+        )
+
+    if not successful:
+        return AgentResult(
+            kind="MESSAGE",
+            text="How can I help you with your order?",
+        )
+
+    latest = successful[-1]
+
+    if latest.tool == "preview_order":
+        return AgentResult(
+            kind="CHECKOUT_PREVIEW",
+            text=preview_summary(latest.outcome.data),
+            payload=latest.outcome.data,
+        )
+
+    response = finish_from_evidence(
+        "",
+        (latest.tool, latest.outcome),
+    )
+
+    if not notices:
+        return response
+
+    return AgentResult(
+        kind=response.kind,
+        text="\n\n".join([*notices, response.text]),
+        payload=response.payload,
+    )
+
+
+def local_result(plan, profile):
+    if len(plan.steps) != 1:
+        return None
+
+    action = plan.steps[0].action
+
+    if action.kind == "conversation.clarify":
+        question = action.question.strip()
+
+        if question.count("?") > 1:
+            question = "What would you like me to prioritize?"
+
+        if not question.endswith("?"):
+            question += "?"
+
+        return AgentResult(kind="CLARIFICATION", text=question)
+
+    if action.kind == "conversation.help":
+        return AgentResult(
+            kind="MESSAGE",
+            text=(
+                "I can find eligible food, show recommendations, "
+                "manage your cart and preview checkout. "
+                "Every order requires your confirmation."
+            ),
+        )
+
+    if action.kind == "preferences.view":
+        allergens = ", ".join(profile.allergens) or "None specified"
+
+        return AgentResult(
+            kind="MESSAGE",
+            text=(
+                f"Delivery city: {profile.city}\n"
+                f"Diet: {profile.diet}\n"
+                f"Allergens to avoid: {allergens}\n"
+                f"Budget: {money(profile.budget * 100)}"
+            ),
+        )
+
+    if action.kind == "conversation.out_of_scope":
+        return AgentResult(
+            kind="MESSAGE",
+            text="I can help with food discovery, carts and food ordering.",
+        )
+
+    return None
+
+
+async def run_structured_workflow(
+    lease,
+    executor,
+    user_prompt,
+    model_factory,
+):
+    request, context, cart, now = await asyncio.to_thread(read_snapshot, lease)
+
+    prompt_data = json.loads(user_prompt)
+    raw_profile = prompt_data["profile"]
+
+    profile = ProfileConstraints(
+        city=raw_profile["city"],
+        diet=raw_profile["diet"],
+        allergens=raw_profile["allergens_to_avoid"],
+        budget=int(raw_profile["default_budget_inr"]),
+    )
+
+    async def persist(execution):
+        await asyncio.to_thread(persist_progress, lease, execution)
+
+    resolution = resolve_turn(
+        request,
+        context,
+        cart=cart,
+        now=now,
+    )
+
+    usage = None
+    plan = resolution.plan
+    execution = None
+
+    if resolution.route == "BLOCKED":
+        if resolution.reason == "prior_execution_unresolved":
+            return AgentResult(
+                kind="RECOVERY_REQUIRED",
+                text="The earlier operation needs to be verified.",
+            ), usage
+
+        return AgentResult(
+            kind="CLARIFICATION",
+            text="Those options are stale or unavailable. What would you like to find now?",
+        ), usage
+
+    if resolution.route == "TRUSTED_CHECKOUT":
+        return AgentResult(
+            kind="CLARIFICATION",
+            text="There is no current checkout preview to approve.",
+        ), usage
+
+    if resolution.route == "PENDING_CHOICE":
+        execution = resolve_choice(
+            context.intent_execution,
+            resolution.choice,
+            cart_version=cart.version,
+            now=now,
+        )
+
+        if execution.status == "REPLAN_REQUIRED":
+            await persist(execution)
+
+            return AgentResult(
+                kind="MESSAGE",
+                text=(
+                    f"You selected {execution.selected_option.label}.\n"
+                    "Tell me if you would like to add it to your cart."
+                ),
+            ), usage
+
+    elif resolution.route == "SEMANTIC":
+        previous = context.intent_execution
+
+        options = (
+            previous.pending.options
+            if previous is not None and previous.pending is not None
+            else []
+        )
+
+        if previous is not None and previous.selected_option is not None:
+            options = [previous.selected_option]
+
+        interpretation = await interpret_request(
+            SemanticRequest(
+                message=prompt_data["current_request"],
+                profile=profile,
+                current_constraints=context.constraints,
+                cart_items=[
+                    {
+                        "dish_id": item.dish_id,
+                        "name": item.name,
+                        "quantity": item.quantity,
+                    }
+                    for item in cart.items
+                ][:100],
+                offered_options=options,
+                pending_question=context.pending_clarification,
+                recent_conversation=prompt_data["recent_conversation"],
+            ),
+            model_factory=model_factory,
+        )
+
+        usage = interpretation.usage
+
+        if not interpretation.ok:
+            return AgentResult(
+                kind="MODEL_ERROR",
+                text="I couldn't interpret that request safely. Please try again.",
+                payload={
+                    "error_code": interpretation.error_code,
+                },
+            ), usage
+
+        plan = interpretation.plan
+
+        if any(step.action.kind not in SEMANTIC_ACTIONS for step in plan.steps):
+            return AgentResult(
+                kind="CLARIFICATION",
+                text=(
+                    "I understood a request to change your order. "
+                    "Semantic cart changes are not enabled in this development workflow yet. "
+                    "You can use the cart controls or an explicit cart command."
+                ),
+            ), usage
+
+    if execution is None:
+        execution = IntentExecution(plan=plan)
+
+        immediate = local_result(plan, profile)
+
+        if immediate is not None:
+            execution = complete_step(
+                start_step(execution, plan.steps[0].id),
+                StepReceipt(step_id=plan.steps[0].id),
+            )
+
+            if immediate.kind == "CLARIFICATION":
+                execution = offer_interaction(
+                    execution,
+                    PendingInteraction(
+                        kind="clarification",
+                        resume_plan=False,
+                        question=immediate.text[:500],
+                        cart_version=cart.version,
+                        expires_at=now + timedelta(minutes=5),
+                    ),
+                )
+
+            await persist(execution)
+
+            return immediate, usage
+
+    result = await run_plan(
+        execution,
+        CommercePlanDriver(
+            executor,
+            allow_delegated_selection=False,
+        ),
+        persist,
+    )
+
+    return render_execution(result), usage
