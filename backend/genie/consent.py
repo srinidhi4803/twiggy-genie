@@ -250,6 +250,19 @@ def apply_user_consent(
 
     record = active_checkout(session, lease.user_id)
 
+    if turn.action == "PREVIEW_CHECKOUT":
+        if record is not None:
+            if record.status in {"AUTHORIZED", "SUBMITTING", "UNKNOWN"}:
+                raise GenieError(
+                    "CHECKOUT_RECOVERY_REQUIRED",
+                    "Previous checkout outcome must be reconciled",
+                )
+
+            close_checkout(record, "INVALIDATED", now)
+            session.flush()
+
+        return ConsentDecision(status="NONE")
+
     explicit_action = turn.action != "MESSAGE"
 
     message = normalized_message(turn.user_message)

@@ -996,3 +996,133 @@ def test_controller_provider_failure_releases_execution(checkout_data):
     )
 
     assert next_lease.turn_id != lease.turn_id
+
+
+@pytest.mark.parametrize("previous_preview", [False, True])
+def test_explicit_preview_does_not_require_model(checkout_data, monkeypatch, previous_preview):
+    import asyncio
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+    from uuid import UUID
+
+    from sqlalchemy import select
+
+    from backend.genie.controller import run_turn
+    from backend.genie.mcp_client import ToolSpec
+    from backend.models import GenieTurn
+
+    user_id, _, dish_id, cipher = checkout_data
+    old_checkout_id = None
+
+    if previous_preview:
+        _, previous_lease, pending, _ = prepare(checkout_data)
+        conversation_id = previous_lease.conversation_id
+        old_checkout_id = pending.checkout_id
+    else:
+        with get_session_factory().begin() as session:
+            conversation_id = create_conversation(session, user_id).id
+
+            add_to_cart(
+                session,
+                user_id,
+                AddToCartRequest(dish_id=dish_id, quantity=1),
+            )
+
+    monkeypatch.setattr(
+        "backend.genie.consent.get_confirmation_cipher",
+        lambda: cipher,
+    )
+
+    with get_session_factory().begin() as session:
+        lease = begin_turn(
+            session,
+            user_id,
+            conversation_id,
+            TurnRequest(
+                client_request_id=uuid4(),
+                action="PREVIEW_CHECKOUT",
+            ),
+        ).lease
+
+    calls = []
+
+    class PreviewClient:
+        async def call_tool(self, name, arguments):
+            calls.append(name)
+            assert name == "preview_order"
+            assert arguments == {}
+
+            with get_session_factory().begin() as session:
+                preview = preview_order(session, user_id)
+
+            return SimpleNamespace(
+                is_error=False,
+                structured_content=preview.model_dump(mode="json"),
+            )
+
+    @asynccontextmanager
+    async def connector(*args, **kwargs):
+        yield (
+            PreviewClient(),
+            {
+                "preview_order": ToolSpec(
+                    name="preview_order",
+                    description="Preview checkout",
+                    input_schema={
+                        "type": "object",
+                        "properties": {},
+                        "additionalProperties": False,
+                    },
+                )
+            },
+        )
+
+    result = asyncio.run(
+        run_turn(
+            lease,
+            connector=connector,
+            model_factory=forbidden_model_factory,
+        )
+    )
+
+    assert result.status == "COMPLETED"
+    assert result.kind == "CHECKOUT_PREVIEW"
+    assert result.payload["cart"]["total_paise"] == 12500
+    assert "confirmation_id" not in result.payload
+    assert calls == ["preview_order"]
+
+    with get_session_factory().begin() as session:
+        turn = session.get(GenieTurn, lease.turn_id)
+        assert turn.model_provider is None
+        assert turn.action == "PREVIEW_CHECKOUT"
+
+        checkout = session.get(
+            GenieCheckout,
+            UUID(result.payload["checkout_id"]),
+        )
+
+        assert checkout.status == "AWAITING_CONFIRMATION"
+
+        if old_checkout_id is not None:
+            old = session.get(GenieCheckout, old_checkout_id)
+            assert old.status == "INVALIDATED"
+
+        assert session.scalar(select(Order.id).where(Order.user_id == user_id)) is None
+
+
+def test_explicit_preview_rejects_confirmation_parameters():
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        TurnRequest(
+            client_request_id=uuid4(),
+            action="PREVIEW_CHECKOUT",
+            target_checkout_id=uuid4(),
+        )
+
+    with pytest.raises(ValidationError):
+        TurnRequest(
+            client_request_id=uuid4(),
+            action="PREVIEW_CHECKOUT",
+            message="Confirm order",
+        )

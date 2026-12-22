@@ -551,3 +551,24 @@ def test_public_catalogue_options(client, auth_city):
     assert city["latitude"] == pytest.approx(17.4)
     assert city["longitude"] == pytest.approx(78.4)
     assert data["allergens"] == sorted(set(data["allergens"]))
+
+
+def test_workspace_requires_authentication(client, auth_city):
+    anonymous = client.get("/api/genie/workspace")
+    assert anonymous.status_code == 401
+
+    signup = client.post("/api/auth/signup", json=signup_data(auth_city))
+    assert signup.status_code == 201
+
+    response = client.get(
+        "/api/genie/workspace",
+        headers=bearer(signup.json()["token"]),
+    )
+
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json() == {
+        "checkout": None,
+        "running_turn": None,
+        "orders": [],
+    }

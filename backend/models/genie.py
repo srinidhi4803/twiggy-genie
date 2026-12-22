@@ -128,6 +128,7 @@ class GenieTurn(Base):
             """
             action IN (
                 'MESSAGE',
+                'PREVIEW_CHECKOUT',
                 'CONFIRM_CHECKOUT',
                 'CONFIRM_HIGH_VALUE',
                 'DECLINE_CHECKOUT'
@@ -143,7 +144,12 @@ class GenieTurn(Base):
                 AND char_length(btrim(user_message)) BETWEEN 1 AND 4000
             )
             OR (
-                action <> 'MESSAGE'
+                action = 'PREVIEW_CHECKOUT'
+                AND user_message IS NULL
+                AND target_checkout_id IS NULL
+            )
+            OR (
+                action NOT IN ('MESSAGE', 'PREVIEW_CHECKOUT')
                 AND target_checkout_id IS NOT NULL
             )
             """,

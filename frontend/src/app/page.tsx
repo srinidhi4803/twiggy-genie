@@ -6,6 +6,7 @@ import {
   type FormEvent,
 } from "react";
 
+import { GenieWorkspace } from "@/components/genie/workspace";
 import { AuthScreen } from "@/components/account/auth-screen";
 import { ProfileFields } from "@/components/account/profile-fields";
 
@@ -22,10 +23,12 @@ function SignedIn({
   user,
   onUserChange,
   onSignOut,
+  onBack,
 }: {
   user: User;
   onUserChange: (user: User) => void;
   onSignOut: (notice?: string) => void;
+  onBack: () => void;
 }) {
   const initialProfile = profileInputSchema.parse(user.profile);
   const [profile, setProfile] = useState<ProfileInput>(initialProfile);
@@ -85,6 +88,9 @@ function SignedIn({
         </header>
 
         <section className="account-card">
+          <button className="text-button" onClick={onBack}>
+            Back to Genie
+          </button>
           <div className="account-heading">
             <h1>Your food preferences</h1>
             <p>{user.email}</p>
@@ -121,6 +127,7 @@ function SignedIn({
 
 export default function Home() {
   const [user, setUser] = useState<User | null>(null);
+  const [showProfile, setShowProfile] = useState(false);
   const [loading, setLoading] = useState(true);
   const [failure, setFailure] = useState("");
   const [notice, setNotice] = useState("");
@@ -174,15 +181,30 @@ export default function Home() {
     );
   }
 
+  function signedOut(message?: string) {
+    setUser(null);
+    setShowProfile(false);
+    setNotice(message ?? "");
+  }
+
+  if (!showProfile) {
+    return (
+      <GenieWorkspace
+        key={user.user_id}
+        user={user}
+        onProfile={() => setShowProfile(true)}
+        onSignOut={signedOut}
+      />
+    );
+  }
+
   return (
     <SignedIn
       key={user.user_id}
       user={user}
       onUserChange={setUser}
-      onSignOut={(message) => {
-        setUser(null);
-        setNotice(message ?? "");
-      }}
+      onBack={() => setShowProfile(false)}
+      onSignOut={signedOut}
     />
   );
 }

@@ -102,6 +102,7 @@ export const conversationSchema = z.object({
 
 export const actionSchema = z.enum([
   "MESSAGE",
+  "PREVIEW_CHECKOUT",
   "CONFIRM_CHECKOUT",
   "CONFIRM_HIGH_VALUE",
   "DECLINE_CHECKOUT",
@@ -210,6 +211,10 @@ export type TurnRequest =
       client_request_id: string;
       action: "MESSAGE";
       message: string;
+    }
+  | {
+      client_request_id: string;
+      action: "PREVIEW_CHECKOUT";
     }
   | {
       client_request_id: string;

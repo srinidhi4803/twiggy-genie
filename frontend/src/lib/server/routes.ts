@@ -16,6 +16,7 @@ interface Rule {
 }
 
 const rules: Rule[] = [
+  { method: "GET", pattern: /^genie\/workspace$/ },
   { method: "PUT", pattern: /^auth\/profile$/ },
 
   { method: "GET", pattern: /^cart$/ },

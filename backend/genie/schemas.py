@@ -8,6 +8,7 @@ from backend.catalogue.schemas import SearchFilters
 
 TurnAction = Literal[
     "MESSAGE",
+    "PREVIEW_CHECKOUT",
     "CONFIRM_CHECKOUT",
     "CONFIRM_HIGH_VALUE",
     "DECLINE_CHECKOUT",
@@ -52,6 +53,11 @@ class TurnRequest(BaseModel):
         if self.action == "MESSAGE":
             if self.message is None:
                 raise ValueError("A message is required")
+        elif self.action == "PREVIEW_CHECKOUT":
+            if self.message is not None or self.target_checkout_id is not None:
+                raise ValueError(
+                    "Checkout preview cannot include a message or confirmation reference"
+                )
         else:
             if self.target_checkout_id is None:
                 raise ValueError("A checkout reference is required")

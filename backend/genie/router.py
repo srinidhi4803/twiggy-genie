@@ -46,6 +46,7 @@ from backend.genie.state import (
     read_events,
     read_turns,
 )
+from backend.genie.workspace import WorkspaceView, read_workspace
 from backend.models import GenieTurn
 
 router = APIRouter(prefix="/api/genie", tags=["Genie"])
@@ -165,6 +166,15 @@ def claim_turn(user_id, conversation_id, request):
             conversation_id,
             request,
         )
+
+
+@router.get("/workspace", response_model=WorkspaceView)
+def workspace(principal: GeniePrincipal, response: Response):
+    with get_session_factory()() as session:
+        result = read_workspace(session, principal.user_id)
+
+    no_cache(response)
+    return result
 
 
 @router.post(

@@ -20,6 +20,7 @@ from backend.genie.providers.factory import open_model_session
 from backend.genie.responses import (
     money,
     order_summary,
+    preview_summary,
     tool_error_summary,
 )
 from backend.genie.schemas import ConversationContext
@@ -166,6 +167,7 @@ def prepare_turn(lease):
                 ensure_ascii=False,
                 allow_nan=False,
             ),
+            turn.action,
         )
 
 
@@ -241,7 +243,8 @@ def provider_error(exc):
     }:
         message = (
             "The AI service is temporarily unavailable. "
-            "Please check your current cart before continuing."
+            "Please check your current cart. "
+            "You can use Review checkout without another AI request."
         )
     else:
         message = (
@@ -270,7 +273,7 @@ async def run_turn(
     usage = None
 
     try:
-        consent, result, user_prompt = await asyncio.to_thread(
+        consent, result, user_prompt, action = await asyncio.to_thread(
             prepare_turn,
             lease,
         )
@@ -320,35 +323,55 @@ async def run_turn(
                     specifications,
                 )
 
-                tools = [
-                    *executor.model_tools(),
-                    CLARIFICATION_TOOL,
-                ]
+                if action == "PREVIEW_CHECKOUT":
+                    outcome = await executor.execute("preview_order", {})
 
-                async with model_factory(
-                    system_prompt=SYSTEM_PROMPT,
-                    user_prompt=user_prompt,
-                    tools=tools,
-                ) as model:
-
-                    async def before_round():
-                        await asyncio.to_thread(
-                            refresh_execution,
-                            lease,
+                    if outcome.outcome_unknown:
+                        result = AgentResult(
+                            kind="RECOVERY_REQUIRED",
+                            text="The checkout preview requires verification.",
                         )
-
-                    try:
-                        result = await run_model_loop(
-                            model,
-                            executor,
-                            before_round=before_round,
+                    elif outcome.ok:
+                        result = AgentResult(
+                            kind="CHECKOUT_PREVIEW",
+                            text=preview_summary(outcome.data),
+                            payload=outcome.data,
                         )
+                    else:
+                        result = AgentResult(
+                            kind="TOOL_ERROR",
+                            text=tool_error_summary(outcome.error_code),
+                        )
+                else:
+                    tools = [
+                        *executor.model_tools(),
+                        CLARIFICATION_TOOL,
+                    ]
 
-                    except ModelError as exc:
-                        result = provider_error(exc)
+                    async with model_factory(
+                        system_prompt=SYSTEM_PROMPT,
+                        user_prompt=user_prompt,
+                        tools=tools,
+                    ) as model:
 
-                    finally:
-                        usage = model.usage()
+                        async def before_round():
+                            await asyncio.to_thread(
+                                refresh_execution,
+                                lease,
+                            )
+
+                        try:
+                            result = await run_model_loop(
+                                model,
+                                executor,
+                                before_round=before_round,
+                            )
+
+                        except ModelError as exc:
+                            result = provider_error(exc)
+
+                        finally:
+                            usage = model.usage()
 
     except ModelError as exc:
         result = provider_error(exc)
