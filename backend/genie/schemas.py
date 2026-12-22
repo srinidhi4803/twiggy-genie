@@ -5,6 +5,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from backend.cart.schemas import CartConstraints
 from backend.catalogue.schemas import SearchFilters
+from backend.genie.plan_state import IntentExecution
 
 TurnAction = Literal[
     "MESSAGE",
@@ -72,6 +73,7 @@ class ConversationContext(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     constraints: CartConstraints | None = None
+    intent_execution: IntentExecution | None = None
 
     last_search: SearchFilters | None = None
 
