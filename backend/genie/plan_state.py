@@ -87,6 +87,7 @@ class IntentExecution(Contract):
 
     pending: PendingInteraction | None = None
     selected_option: EntityOption | None = None
+    selected_cart_version: int | None = Field(default=None, strict=True, ge=0)
 
     clarification_answer: str | None = Field(default=None, min_length=1, max_length=4000)
 
@@ -138,6 +139,9 @@ class IntentExecution(Contract):
             and self.selected_option is not None
         ):
             raise ValueError("Selection cannot exist in this state")
+
+        if (self.selected_option is None) != (self.selected_cart_version is None):
+            raise ValueError("Selection cart version is inconsistent")
 
         if self.clarification_answer is not None and self.status != "REPLAN_REQUIRED":
             raise ValueError("Clarification requires replanning")
@@ -203,6 +207,7 @@ def complete_step(
         receipts=receipts,
         status=("COMPLETED" if len(receipts) == len(execution.plan.steps) else "READY"),
         selected_option=None,
+        selected_cart_version=None,
     )
 
 
@@ -219,6 +224,7 @@ def offer_interaction(
         status="WAITING_FOR_INPUT",
         pending=interaction,
         selected_option=None,
+        selected_cart_version=None,
     )
 
 
@@ -270,6 +276,7 @@ def resolve_choice(
         execution,
         pending=None,
         selected_option=selected,
+        selected_cart_version=pending.cart_version,
         status=("READY" if execution.current_step is not None else "REPLAN_REQUIRED"),
     )
 
@@ -314,6 +321,7 @@ def fail_step(
         status=("RECONCILIATION_REQUIRED" if uncertain else "FAILED"),
         failure_code=code,
         selected_option=None,
+        selected_cart_version=None,
     )
 
 
@@ -332,5 +340,6 @@ def abandon_plan(
         status="ABANDONED",
         pending=None,
         selected_option=None,
+        selected_cart_version=None,
         clarification_answer=None,
     )

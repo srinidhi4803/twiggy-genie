@@ -21,6 +21,7 @@ dependencies = [
     "openai>=3.74.1",
     "langchain-core>=1,<2",
     "langsmith>=0.18.2",
+    "langgraph>=1,<2",
 ]
 
 [dependency-groups]
