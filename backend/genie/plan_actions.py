@@ -94,17 +94,25 @@ def compile_discovery(execution: IntentExecution) -> SearchFilters:
 
     ranking = next(
         (item.ranking for item in reversed(requirements) if item.ranking != "relevance"),
-        "relevance",
+        "nearest" if action.kind == "discovery.guided" else "relevance",
     )
 
-    # Nearest requires actual geographic ranking support.
-    # Do not silently substitute ETA for geographic distance.
-    if ranking == "nearest":
-        raise ValueError("Nearest ranking is not implemented")
+    restaurant_id = None
+    restaurant_name = None
+
+    if action.restaurant is not None:
+        if action.restaurant.source == "id":
+            restaurant_id = action.restaurant.value
+        elif action.restaurant.source == "name":
+            restaurant_name = action.restaurant.value
+        else:
+            raise ValueError("Restaurant reference must be resolved first")
 
     return SearchFilters(
         query=action.query,
         cuisine=action.cuisine,
+        restaurant_id=restaurant_id,
+        restaurant_name=restaurant_name,
         **common.model_dump(),
         max_price=minimum(item.max_price for item in requirements),
         spice_min=maximum(item.spice_min for item in requirements),
@@ -113,13 +121,16 @@ def compile_discovery(execution: IntentExecution) -> SearchFilters:
         quantity=quantity,
         sort=ranking,
         limit=3,
-        dishes_per_restaurant=3,
+        dishes_per_restaurant=1 if action.kind == "discovery.guided" else 3,
     )
 
 
 def receipt_for_call(
     prepared: PreparedCall,
     data: dict,
+    *,
+    notice: str | None = None,
+    requires_selection: bool = False,
 ) -> StepReceipt:
     entities = []
     cart_version = None
@@ -140,7 +151,16 @@ def receipt_for_call(
                 EntityOption(
                     entity="dish",
                     resource_id=dish.id,
-                    label=dish.name,
+                    label=(
+                        f"{dish.name[:75]} - {match.restaurant.name[:60]}"
+                        f" - INR {dish.line_total_paise / 100:.2f}"
+                        f" - {dish.eta_minutes} min"
+                        + (
+                            f" - {match.distance_km:.1f} km"
+                            if match.distance_km is not None
+                            else ""
+                        )
+                    )[:200],
                 )
                 for dish in match.matching_dishes
             )
@@ -163,6 +183,8 @@ def receipt_for_call(
 
     return StepReceipt(
         step_id=prepared.step_id,
+        notice=notice,
+        requires_selection=requires_selection,
         entities=entities,
         cart_version=cart_version,
     )
@@ -187,18 +209,15 @@ class CommercePlanDriver:
             if action.kind not in SUPPORTED_ACTIONS:
                 return "UNSUPPORTED_PLAN_ACTION"
 
-            if isinstance(action, DiscoveryAction):
-                if action.restaurant is not None:
-                    return "RESTAURANT_RESOLUTION_REQUIRED"
-
-                if action.constraints and action.constraints.ranking == "nearest":
-                    return "NEAREST_RANKING_REQUIRED"
+            if (
+                isinstance(action, DiscoveryAction)
+                and action.restaurant is not None
+                and action.restaurant.source not in {"id", "name"}
+            ):
+                return "RESTAURANT_RESOLUTION_REQUIRED"
 
             if isinstance(action, CartAddAction) and action.target.source != "step_result":
                 return "DISH_RESOLUTION_REQUIRED"
-
-        if execution.plan.constraints.ranking == "nearest":
-            return "NEAREST_RANKING_REQUIRED"
 
         return None
 
@@ -228,6 +247,100 @@ class CommercePlanDriver:
             return PreparedCall(step.id, "preview_order", {})
 
         return RejectedStep("UNSUPPORTED_PLAN_ACTION")
+
+    async def resolve_discovery_result(self, prepared, outcome):
+        """Offer alternatives using the same hard constraints."""
+
+        result = SearchResult.model_validate(outcome.data)
+
+        notices = {
+            "not_found": ("That restaurant is not available in your delivery city."),
+            "closed": "That restaurant is currently closed.",
+            "no_eligible_dishes": ("That restaurant has no dishes matching your requirements."),
+        }
+
+        notice = notices.get(result.requested_restaurant_status)
+
+        if notice is None:
+            return outcome, None
+
+        arguments = dict(prepared.arguments)
+
+        requested_name = arguments.pop("restaurant_name", None)
+        arguments.pop("restaurant_id", None)
+
+        # Only remove a duplicate restaurant-name query.
+        # Preserve actual food, cuisine and dietary requirements.
+        query = arguments.get("query")
+
+        if requested_name and query and query.casefold() == requested_name.casefold():
+            arguments.pop("query")
+
+        arguments["limit"] = 3
+        arguments["dishes_per_restaurant"] = 1
+
+        if arguments.get("sort") == "relevance":
+            arguments["sort"] = "nearest"
+
+        alternative = await self.executor.execute("search_restaurants", arguments)
+
+        if not alternative.ok:
+            return outcome, notice + " I could not retrieve alternatives."
+
+        alternatives = SearchResult.model_validate(alternative.data)
+
+        if not alternatives.restaurants:
+            return alternative, notice + " No eligible alternatives were found."
+
+        return alternative, notice
+
+    async def discovery_interaction(self, execution, receipt):
+        if not receipt.requires_selection:
+            return None
+
+        options = [entity for entity in receipt.entities if entity.entity == "dish"][:3]
+
+        remaining = execution.plan.steps[execution.cursor + 1 :]
+        following = remaining[0].action if remaining else None
+
+        resumes_addition = (
+            isinstance(following, CartAddAction)
+            and following.target.source == "step_result"
+            and following.target.from_step == receipt.step_id
+        )
+
+        if not options and (not remaining or resumes_addition):
+            return None
+
+        result = await self.executor.execute("view_cart", {})
+
+        if not result.ok:
+            return RejectedStep(result.error_code or "CART_READ_FAILED")
+
+        cart = CartView.model_validate(result.data)
+
+        if not options:
+            return PendingInteraction(
+                kind="clarification",
+                resume_plan=False,
+                question="No eligible dishes were found. What else would you like?",
+                cart_version=cart.version,
+                expires_at=datetime.now(UTC) + timedelta(minutes=5),
+            )
+
+        question = "Which of these eligible dishes would you like?"
+
+        if receipt.notice:
+            question = receipt.notice + " Which alternative would you like?"
+
+        return PendingInteraction(
+            kind="choice",
+            resume_plan=resumes_addition,
+            question=question,
+            options=options,
+            cart_version=cart.version,
+            expires_at=datetime.now(UTC) + timedelta(minutes=5),
+        )
 
     async def prepare_addition(self, execution):
         step = execution.current_step
@@ -269,11 +382,17 @@ class CommercePlanDriver:
             if selected not in candidates:
                 return RejectedStep("INVALID_SELECTION")
 
-        elif len(candidates) == 1 or (
-            isinstance(source_step.action, DiscoveryAction)
-            and source_step.action.selection_hint == "choose_best"
-            and self.allow_delegated_selection
+        elif (
+            not receipt.requires_selection
             and action.target.ordinal is None
+            and (
+                len(candidates) == 1
+                or (
+                    isinstance(source_step.action, DiscoveryAction)
+                    and source_step.action.selection_hint == "choose_best"
+                    and self.allow_delegated_selection
+                )
+            )
         ):
             selected = candidates[0]
 

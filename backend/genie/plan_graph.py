@@ -95,6 +95,14 @@ def build_plan_graph(driver, persist):
             prepared.arguments,
         )
 
+        notice = None
+
+        if outcome.ok and prepared.tool == "search_restaurants":
+            outcome, notice = await driver.resolve_discovery_result(
+                prepared,
+                outcome,
+            )
+
         results = [
             *state["results"],
             ExecutedStep(
@@ -108,12 +116,32 @@ def build_plan_graph(driver, persist):
             receipt = receipt_for_call(
                 prepared,
                 outcome.data,
+                notice=notice,
+                requires_selection=(
+                    prepared.tool == "search_restaurants"
+                    and (
+                        notice is not None
+                        or execution.current_step.action.kind == "discovery.guided"
+                    )
+                ),
             )
 
-            execution = complete_step(
+            interaction = await driver.discovery_interaction(
                 execution,
                 receipt,
             )
+
+            if isinstance(interaction, RejectedStep):
+                execution = fail_step(
+                    execution,
+                    code=interaction.code,
+                    uncertain=False,
+                )
+            else:
+                execution = complete_step(execution, receipt)
+
+                if interaction is not None:
+                    execution = offer_interaction(execution, interaction)
 
         else:
             execution = fail_step(

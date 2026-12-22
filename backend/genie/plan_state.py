@@ -34,6 +34,7 @@ class PendingInteraction(Contract):
     id: UUID = Field(default_factory=uuid4)
 
     kind: Literal["choice", "clarification"]
+    resume_plan: bool = True
 
     question: str = Field(min_length=1, max_length=500)
     options: list[EntityOption] = Field(default_factory=list, max_length=10)
@@ -61,6 +62,8 @@ class StepReceipt(Contract):
     """Persisted progress, not a substitute for the tool audit journal."""
 
     step_id: StepId
+    notice: str | None = Field(default=None, max_length=500)
+    requires_selection: bool = False
 
     entities: list[EntityOption] = Field(default_factory=list, max_length=100)
 
@@ -277,7 +280,11 @@ def resolve_choice(
         pending=None,
         selected_option=selected,
         selected_cart_version=pending.cart_version,
-        status=("READY" if execution.current_step is not None else "REPLAN_REQUIRED"),
+        status=(
+            "READY"
+            if execution.current_step is not None and pending.resume_plan
+            else "REPLAN_REQUIRED"
+        ),
     )
 
 
