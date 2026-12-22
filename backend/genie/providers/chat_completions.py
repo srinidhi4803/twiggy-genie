@@ -28,12 +28,22 @@ class ChatCompletionsModelSession:
         provider="groq",
         timeout_seconds=45,
         max_output_tokens=1024,
+        response_format=None,
+        reasoning_effort=None,
     ):
         self.client = client
         self.model = model
         self.provider = provider
         self.timeout_seconds = timeout_seconds
         self.max_output_tokens = max_output_tokens
+        self.response_format = response_format
+        self.reasoning_effort = reasoning_effort
+
+        if response_format is not None and tools:
+            raise ModelError(
+                "MODEL_OUTPUT_MODE_CONFLICT",
+                "Structured JSON and tool execution cannot be combined",
+            )
 
         self.messages = [
             {"role": "system", "content": system_prompt},
@@ -88,6 +98,12 @@ class ChatCompletionsModelSession:
             options["tools"] = self.tools
             options["tool_choice"] = "auto"
 
+        if self.response_format is not None:
+            options["response_format"] = self.response_format
+
+        if self.reasoning_effort is not None:
+            options["reasoning_effort"] = self.reasoning_effort
+
         if self.provider == "ollama":
             options["temperature"] = 0
 
@@ -99,6 +115,7 @@ class ChatCompletionsModelSession:
                 response = await self.client.chat.completions.create(**options)
 
         except (GroqStatusError, OpenAIStatusError) as exc:
+            self.usage_complete = False
             if exc.status_code == 429:
                 code = "MODEL_RATE_LIMIT"
             elif exc.status_code >= 500:
@@ -112,6 +129,7 @@ class ChatCompletionsModelSession:
             ) from None
 
         except (GroqConnectionError, OpenAIConnectionError, TimeoutError):
+            self.usage_complete = False
             raise ModelError(
                 "MODEL_CONNECTION_FAILURE",
                 f"{self.provider} could not complete the request",

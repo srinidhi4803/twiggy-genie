@@ -20,8 +20,18 @@ async def open_model_session(
     system_prompt,
     user_prompt,
     tools,
+    response_format=None,
+    reasoning_effort=None,
 ):
     settings = get_settings()
+
+    if (
+        response_format is not None or reasoning_effort is not None
+    ) and settings.genie_model_provider != "ollama":
+        raise ModelError(
+            "UNSUPPORTED_MODEL_OPTION",
+            "These structured-output options are enabled only for Ollama",
+        )
 
     if settings.genie_model_provider == "gemini":
         async with open_gemini_session(
@@ -84,6 +94,8 @@ async def open_model_session(
                 tools=tools,
                 provider=provider,
                 timeout_seconds=timeout + 5,
+                response_format=response_format,
+                reasoning_effort=reasoning_effort,
             )
 
     else:
