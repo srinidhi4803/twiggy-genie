@@ -193,11 +193,7 @@ def test_unsupported_action_rejected_before_execution():
                 {
                     "id": "remove",
                     "action": {
-                        "kind": "cart.remove",
-                        "target": {
-                            "source": "name",
-                            "value": "juice",
-                        },
+                        "kind": "orders.history",
                     },
                 },
             ],

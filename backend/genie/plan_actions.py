@@ -8,6 +8,10 @@ from backend.catalogue.schemas import SearchFilters, SearchResult
 from backend.genie.executor import merge_constraints
 from backend.genie.intents import (
     CartAddAction,
+    CartAdjustQuantityAction,
+    CartRemoveAction,
+    CartReplaceAction,
+    CartSetQuantityAction,
     DiscoveryAction,
     IntentConstraints,
 )
@@ -37,6 +41,11 @@ SUPPORTED_ACTIONS = {
     "discovery.guided": "search_restaurants",
     "cart.view": "view_cart",
     "cart.add": "add_to_cart",
+    "cart.set_quantity": "update_cart",
+    "cart.adjust_quantity": "update_cart",
+    "cart.remove": "update_cart",
+    "cart.clear": "update_cart",
+    "cart.replace": "update_cart",
     "checkout.preview": "preview_order",
 }
 
@@ -90,7 +99,22 @@ def compile_discovery(execution: IntentExecution) -> SearchFilters:
     common = combine_cart_constraints(requirements)
 
     # Search for the quantity needed by downstream actions.
-    quantity = max([action.quantity, *[addition.quantity for addition in additions]])
+    replacement_quantities = [
+        item.action.quantity
+        for item in execution.plan.steps
+        if isinstance(item.action, CartReplaceAction)
+        and item.action.replacement.source == "step_result"
+        and item.action.replacement.from_step == step.id
+        and item.action.quantity is not None
+    ]
+
+    quantity = max(
+        [
+            action.quantity,
+            *[addition.quantity for addition in additions],
+            *replacement_quantities,
+        ]
+    )
 
     ranking = next(
         (item.ranking for item in reversed(requirements) if item.ranking != "relevance"),
@@ -165,9 +189,27 @@ def receipt_for_call(
                 for dish in match.matching_dishes
             )
 
-    elif prepared.tool in {"view_cart", "add_to_cart"}:
+    elif prepared.tool in {"view_cart", "add_to_cart", "update_cart"}:
         cart = CartView.model_validate(data)
         cart_version = cart.version
+        items = cart.items
+
+        if prepared.tool == "add_to_cart":
+            items = [item for item in items if item.dish_id == prepared.arguments["dish_id"]]
+
+        if prepared.tool == "update_cart":
+            operation = prepared.arguments["operation"]
+
+            if operation in {"clear", "remove"}:
+                items = []
+            else:
+                affected_id = (
+                    prepared.arguments["replacement_dish_id"]
+                    if operation == "replace"
+                    else prepared.arguments["dish_id"]
+                )
+
+                items = [item for item in items if item.dish_id == affected_id]
 
         entities.extend(
             EntityOption(
@@ -175,7 +217,7 @@ def receipt_for_call(
                 resource_id=item.dish_id,
                 label=item.name,
             )
-            for item in cart.items
+            for item in items
         )
 
     elif prepared.tool == "preview_order":
@@ -219,6 +261,28 @@ class CommercePlanDriver:
             if isinstance(action, CartAddAction) and action.target.source != "step_result":
                 return "DISH_RESOLUTION_REQUIRED"
 
+            if isinstance(
+                action,
+                (
+                    CartRemoveAction,
+                    CartSetQuantityAction,
+                    CartAdjustQuantityAction,
+                    CartReplaceAction,
+                ),
+            ) and action.target.source not in {"id", "name", "context", "step_result"}:
+                return "CART_REFERENCE_REQUIRED"
+
+            if isinstance(action, CartReplaceAction):
+                if action.replacement.source != "step_result":
+                    return "REPLACEMENT_DISCOVERY_REQUIRED"
+
+                source = next(
+                    item for item in execution.plan.steps if item.id == action.replacement.from_step
+                )
+
+                if not isinstance(source.action, DiscoveryAction):
+                    return "REPLACEMENT_DISCOVERY_REQUIRED"
+
         return None
 
     async def prepare(self, execution):
@@ -242,6 +306,9 @@ class CommercePlanDriver:
 
         if action.kind == "cart.view":
             return PreparedCall(step.id, "view_cart", {})
+
+        if SUPPORTED_ACTIONS.get(action.kind) == "update_cart":
+            return await self.prepare_cart_edit(execution)
 
         if action.kind == "checkout.preview":
             return PreparedCall(step.id, "preview_order", {})
@@ -427,4 +494,239 @@ class CommercePlanDriver:
                 "expected_version": cart.version,
                 "constraints": constraints.model_dump(exclude_none=True),
             },
+        )
+
+    def resolve_cart_target(self, execution, cart, reference, *, allow_selection=True):
+        candidates = list(cart.items)
+
+        if reference.source == "id":
+            candidates = [item for item in candidates if item.dish_id == reference.value]
+
+        elif reference.source == "name":
+            name = " ".join(reference.value.casefold().split())
+
+            candidates = [
+                item for item in candidates if " ".join(item.name.casefold().split()) == name
+            ]
+
+        elif reference.source == "step_result":
+            receipt = next(
+                (item for item in execution.receipts if item.step_id == reference.from_step),
+                None,
+            )
+
+            if receipt is None:
+                return RejectedStep("MISSING_CART_REFERENCE")
+
+            identifiers = {
+                entity.resource_id for entity in receipt.entities if entity.entity == "dish"
+            }
+
+            candidates = [item for item in candidates if item.dish_id in identifiers]
+
+        if not candidates:
+            return RejectedStep("ITEM_NOT_IN_CART")
+
+        selected = execution.selected_option if allow_selection else None
+
+        if selected is not None:
+            if execution.selected_cart_version != cart.version:
+                return RejectedStep("STALE_CART_VERSION")
+
+            for item in candidates:
+                if selected.entity == "dish" and selected.resource_id == item.dish_id:
+                    return item
+
+            return RejectedStep("INVALID_SELECTION")
+
+        if len(candidates) == 1 and reference.ordinal is None:
+            return candidates[0]
+
+        if not allow_selection or len(candidates) > 10:
+            return PendingInteraction(
+                kind="clarification",
+                resume_plan=False,
+                question="Which exact item in your cart should I change?",
+                cart_version=cart.version,
+                expires_at=datetime.now(UTC) + timedelta(minutes=5),
+            )
+
+        return PendingInteraction(
+            kind="choice",
+            question="Which item in your cart should I change?",
+            options=[
+                EntityOption(
+                    entity="dish",
+                    resource_id=item.dish_id,
+                    label=item.name,
+                )
+                for item in candidates
+            ],
+            cart_version=cart.version,
+            expires_at=datetime.now(UTC) + timedelta(minutes=5),
+        )
+
+    def resolve_replacement(self, execution, cart, target, action):
+        receipt = next(
+            (item for item in execution.receipts if item.step_id == action.replacement.from_step),
+            None,
+        )
+
+        if receipt is None:
+            return RejectedStep("MISSING_SEARCH_RESULT")
+
+        candidates = [
+            entity
+            for entity in receipt.entities
+            if entity.entity == "dish" and entity.resource_id != target.dish_id
+        ]
+
+        if not candidates:
+            return RejectedStep("NO_ELIGIBLE_REPLACEMENT")
+
+        selected = execution.selected_option
+
+        if selected is not None:
+            if execution.selected_cart_version != cart.version:
+                return RejectedStep("STALE_CART_VERSION")
+
+            if selected not in candidates:
+                return RejectedStep("INVALID_SELECTION")
+
+            return selected
+
+        source = next(
+            item.action for item in execution.plan.steps if item.id == action.replacement.from_step
+        )
+
+        if (
+            not receipt.requires_selection
+            and action.replacement.ordinal is None
+            and (
+                len(candidates) == 1
+                or (
+                    self.allow_delegated_selection
+                    and isinstance(source, DiscoveryAction)
+                    and source.selection_hint == "choose_best"
+                )
+            )
+        ):
+            return candidates[0]
+
+        return PendingInteraction(
+            kind="choice",
+            question="Which eligible dish should replace your current item?",
+            options=candidates[:3],
+            cart_version=cart.version,
+            expires_at=datetime.now(UTC) + timedelta(minutes=5),
+        )
+
+    async def prepare_cart_edit(self, execution):
+        step = execution.current_step
+        action = step.action
+
+        observed = await self.executor.execute("view_cart", {})
+
+        if not observed.ok:
+            return RejectedStep(observed.error_code or "CART_READ_FAILED")
+
+        cart = CartView.model_validate(observed.data)
+
+        if not cart.items:
+            return RejectedStep("CART_EMPTY")
+
+        requirements = [execution.plan.constraints]
+
+        arguments = {
+            "expected_version": cart.version,
+        }
+
+        if action.kind == "cart.clear":
+            arguments["operation"] = "clear"
+
+        else:
+            target = self.resolve_cart_target(
+                execution,
+                cart,
+                action.target,
+                allow_selection=not isinstance(action, CartReplaceAction),
+            )
+
+            if isinstance(target, (PendingInteraction, RejectedStep)):
+                return target
+
+            arguments["dish_id"] = target.dish_id
+
+            if isinstance(action, CartRemoveAction):
+                arguments["operation"] = "remove"
+
+            elif isinstance(action, (CartSetQuantityAction, CartAdjustQuantityAction)):
+                if isinstance(action, CartSetQuantityAction):
+                    quantity = action.quantity
+                else:
+                    quantity = target.quantity + action.delta
+
+                if quantity < 0 or quantity > 100:
+                    return RejectedStep("INVALID_QUANTITY")
+
+                if quantity == 0:
+                    arguments["operation"] = "remove"
+
+                else:
+                    arguments.update(
+                        operation="set_quantity",
+                        quantity=quantity,
+                    )
+
+                    constraints = execution.plan.constraints
+
+                    if quantity > target.quantity:
+                        if (
+                            constraints.max_price is not None
+                            and target.unit_price_paise > constraints.max_price * 100
+                        ):
+                            return RejectedStep("ITEM_PRICE_EXCEEDS_LIMIT")
+
+                        if any(
+                            value is not None
+                            for value in (
+                                constraints.spice_min,
+                                constraints.spice_max,
+                                constraints.min_rating,
+                            )
+                        ):
+                            return RejectedStep("CART_FILTER_REQUIRES_DISCOVERY")
+
+            elif isinstance(action, CartReplaceAction):
+                replacement = self.resolve_replacement(execution, cart, target, action)
+
+                if isinstance(replacement, (PendingInteraction, RejectedStep)):
+                    return replacement
+
+                arguments.update(
+                    operation="replace",
+                    replacement_dish_id=replacement.resource_id,
+                    quantity=action.quantity or target.quantity,
+                )
+
+                source = next(
+                    item.action
+                    for item in execution.plan.steps
+                    if item.id == action.replacement.from_step
+                )
+
+                if isinstance(source, DiscoveryAction) and source.constraints is not None:
+                    requirements.append(source.constraints)
+
+            else:
+                return RejectedStep("UNSUPPORTED_PLAN_ACTION")
+
+        arguments["constraints"] = combine_cart_constraints(requirements).model_dump(
+            exclude_none=True
+        )
+
+        return PreparedCall(
+            step.id,
+            "update_cart",
+            arguments,
         )
