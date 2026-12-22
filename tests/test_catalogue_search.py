@@ -251,3 +251,93 @@ def test_unknown_allergen_fails_closed(client, catalogue):
 def test_search_requires_authentication(client):
     response = client.post("/api/catalogue/search", json={})
     assert response.status_code == 401
+
+
+def test_nearest_ranking_uses_geographic_distance(client, catalogue):
+    city, restaurants, _ = catalogue
+    headers = signup(client, city)
+
+    response = client.post(
+        "/api/catalogue/search",
+        headers=headers,
+        json={"sort": "nearest"},
+    )
+
+    assert response.status_code == 200
+
+    matches = response.json()["restaurants"]
+
+    assert matches[0]["restaurant"]["id"] == restaurants["A"]
+    assert matches[1]["restaurant"]["id"] == restaurants["D"]
+
+    distances = [match["distance_km"] for match in matches]
+
+    assert distances == sorted(distances)
+    assert distances[0] == 0
+    assert distances[1] > 0
+
+
+@pytest.mark.parametrize(
+    ("name", "extra", "status"),
+    [
+        ("search restaurant a", {}, "available"),
+        ("Search Restaurant B", {}, "closed"),
+        ("Search Restaurant C", {}, "not_found"),
+        ("Nonexistent Restaurant", {}, "not_found"),
+        ("Search Restaurant", {}, "not_found"),
+        ("Search Restaurant A", {"max_price": 1}, "no_eligible_dishes"),
+    ],
+)
+def test_exact_restaurant_availability(client, catalogue, name, extra, status):
+    city, restaurants, _ = catalogue
+    headers = signup(client, city)
+
+    response = client.post(
+        "/api/catalogue/search",
+        headers=headers,
+        json={"restaurant_name": name, **extra},
+    )
+
+    assert response.status_code == 200
+    result = response.json()
+
+    assert result["requested_restaurant_status"] == status
+
+    if status == "available":
+        assert [match["restaurant"]["id"] for match in result["restaurants"]] == [restaurants["A"]]
+    else:
+        assert result["restaurants"] == []
+
+
+def test_nearest_ranking_preserves_hard_constraints(client, catalogue):
+    city, _, ids = catalogue
+    headers = signup(client, city)
+
+    response = client.post(
+        "/api/catalogue/search",
+        headers=headers,
+        json={
+            "sort": "nearest",
+            "diet": "jain",
+            "budget": 300,
+            "max_eta_minutes": 30,
+        },
+    )
+
+    assert response.status_code == 200
+
+    assert [dish["id"] for dish in flatten(response.json())] == [ids["safe"]]
+
+
+def test_broad_search_has_no_named_restaurant_status(client, catalogue):
+    city, _, _ = catalogue
+
+    response = client.post(
+        "/api/catalogue/search",
+        headers=signup(client, city),
+        json={},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["requested_restaurant_status"] is None
+    assert response.json()["matching_dish_count"] > 0

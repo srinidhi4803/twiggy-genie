@@ -32,8 +32,15 @@ export const dishSchema = z.object({
 });
 
 export const searchResultSchema = z.object({
+  requested_restaurant_status: z.enum([
+    "available",
+    "not_found",
+    "closed",
+    "no_eligible_dishes",
+  ]).nullable().optional(),
   restaurants: z.array(z.object({
     restaurant: restaurantSchema,
+    distance_km: z.number().nonnegative().nullable().optional(),
     matching_dishes: z.array(dishSchema),
     matched_dish_count: z.number().int(),
   })),

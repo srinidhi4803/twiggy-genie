@@ -614,3 +614,54 @@ def test_mcp_invalid_arguments_and_identity_injection(client, catalogue):
         assert body["result"]["structuredContent"]["budget_paise"] == 25000
 
     assert success(client, token_a, "view_cart")["items"] == []
+
+
+def test_mcp_exact_restaurant_and_nearest_ranking(client, catalogue):
+    token = token_for(
+        client,
+        catalogue,
+        allergens=["peanut"],
+    )
+
+    result = success(
+        client,
+        token,
+        "search_restaurants",
+        {
+            "restaurant_name": "MCP Test Kitchen",
+            "sort": "nearest",
+        },
+    )
+
+    assert result["requested_restaurant_status"] == "available"
+
+    assert [match["restaurant"]["id"] for match in result["restaurants"]] == [
+        catalogue["restaurant"]
+    ]
+
+    assert result["restaurants"][0]["distance_km"] >= 0
+
+    dishes = [dish for match in result["restaurants"] for dish in match["matching_dishes"]]
+
+    assert all("peanut" not in dish["allergens"] for dish in dishes)
+    assert all(dish["veg_type"] == "veg" for dish in dishes)
+
+    unavailable = success(
+        client,
+        token,
+        "search_restaurants",
+        {"restaurant_name": "Unknown Kitchen"},
+    )
+
+    assert unavailable["requested_restaurant_status"] == "not_found"
+    assert unavailable["restaurants"] == []
+
+    closed = success(
+        client,
+        token,
+        "search_restaurants",
+        {"restaurant_id": catalogue["closed_restaurant"]},
+    )
+
+    assert closed["requested_restaurant_status"] == "closed"
+    assert closed["restaurants"] == []

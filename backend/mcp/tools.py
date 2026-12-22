@@ -81,6 +81,7 @@ def register_commerce_tools(server: MCPServer):
     async def search_restaurants(
         query: Annotated[str, Field(min_length=1, max_length=120)] | None = None,
         restaurant_id: Identifier | None = None,
+        restaurant_name: Annotated[str, Field(min_length=1, max_length=160)] | None = None,
         cuisine: Annotated[str, Field(min_length=1, max_length=100)] | None = None,
         diet: Diet | None = None,
         allergens: Allergens | None = None,
@@ -94,11 +95,14 @@ def register_commerce_tools(server: MCPServer):
         quantity: Quantity = 1,
         limit: Annotated[int, Field(strict=True, ge=1, le=50)] = 10,
         dishes_per_restaurant: Annotated[int, Field(strict=True, ge=1, le=25)] = 5,
-        sort: Literal["relevance", "rating", "price", "eta"] = "relevance",
+        sort: Literal["relevance", "rating", "price", "eta", "nearest"] = "relevance",
     ) -> SearchResult:
         """Find eligible restaurants and dishes in the user's delivery city.
 
         Query matches dish, restaurant or cuisine names.
+        Restaurant name is an exact case-insensitive filter in the delivery city.
+        Requested restaurant status distinguishes missing, closed and ineligible results.
+        Nearest sorting uses geographic distance, not delivery ETA.
         Budget is the total in INR for the requested quantity.
         Max price is the per-unit price in INR.
         Allergens are additional exclusions.

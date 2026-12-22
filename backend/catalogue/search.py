@@ -20,7 +20,7 @@ from backend.policies.constraints import (
     enforce_eta,
     enforce_food_policy,
 )
-from backend.policies.eta import delivery_eta_minutes
+from backend.policies.eta import delivery_eta_minutes, distance_km
 from backend.policies.profile import get_user_profile, policy_for_profile
 
 
@@ -29,6 +29,7 @@ class RankedCandidate:
     restaurant: Restaurant
     dish: DishView
     relevance: int
+    distance_km: float
 
 
 def restaurant_view(restaurant: Restaurant) -> RestaurantView:
@@ -90,6 +91,14 @@ def ranking_key(candidate: RankedCandidate, sort: str):
         dish.id,
     )
 
+    if sort == "nearest":
+        return (
+            candidate.distance_km,
+            -candidate.restaurant.rating,
+            -dish.rating,
+            *base,
+        )
+
     if sort == "price":
         return (dish.line_total_paise, *base)
 
@@ -146,6 +155,9 @@ def eligible_candidates(
 
     if filters.restaurant_id:
         statement = statement.where(Restaurant.id == filters.restaurant_id)
+
+    if filters.restaurant_name:
+        statement = statement.where(func.lower(Restaurant.name) == filters.restaurant_name.lower())
 
     if filters.cuisine:
         statement = statement.where(func.lower(Restaurant.cuisine) == filters.cuisine.lower())
@@ -206,6 +218,12 @@ def eligible_candidates(
             RankedCandidate(
                 restaurant=restaurant,
                 relevance=relevance,
+                distance_km=distance_km(
+                    restaurant.latitude,
+                    restaurant.longitude,
+                    profile.latitude,
+                    profile.longitude,
+                ),
                 dish=DishView(
                     id=dish.id,
                     restaurant_id=restaurant.id,
@@ -230,6 +248,37 @@ def eligible_candidates(
     return candidates, effective
 
 
+def requested_restaurant_status(
+    session: Session,
+    city: str,
+    filters: SearchFilters,
+    has_candidates: bool,
+):
+    if not (filters.restaurant_id or filters.restaurant_name):
+        return None
+
+    if has_candidates:
+        return "available"
+
+    statement = select(Restaurant.is_open).where(Restaurant.city == city)
+
+    if filters.restaurant_id:
+        statement = statement.where(Restaurant.id == filters.restaurant_id)
+
+    if filters.restaurant_name:
+        statement = statement.where(func.lower(Restaurant.name) == filters.restaurant_name.lower())
+
+    availability = session.scalars(statement).all()
+
+    if not availability:
+        return "not_found"
+
+    if not any(availability):
+        return "closed"
+
+    return "no_eligible_dishes"
+
+
 def search_restaurants(
     session: Session,
     user_id: UUID,
@@ -245,6 +294,7 @@ def search_restaurants(
     restaurants = [
         RestaurantMatch(
             restaurant=restaurant_view(group[0].restaurant),
+            distance_km=round(group[0].distance_km, 3),
             matching_dishes=[item.dish for item in group[: filters.dishes_per_restaurant]],
             matched_dish_count=len(group),
         )
@@ -252,6 +302,12 @@ def search_restaurants(
     ]
 
     return SearchResult(
+        requested_restaurant_status=requested_restaurant_status(
+            session,
+            effective.city,
+            filters,
+            bool(candidates),
+        ),
         restaurants=restaurants,
         matching_restaurant_count=len(groups),
         matching_dish_count=len(candidates),

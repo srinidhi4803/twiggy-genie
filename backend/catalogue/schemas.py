@@ -11,6 +11,7 @@ class SearchFilters(BaseModel):
 
     query: str | None = Field(default=None, min_length=1, max_length=120)
     restaurant_id: str | None = Field(default=None, max_length=16)
+    restaurant_name: str | None = Field(default=None, min_length=1, max_length=160)
     cuisine: str | None = Field(default=None, min_length=1, max_length=100)
 
     diet: Diet | None = None
@@ -32,7 +33,7 @@ class SearchFilters(BaseModel):
     limit: int = Field(default=10, strict=True, ge=1, le=50)
     dishes_per_restaurant: int = Field(default=5, strict=True, ge=1, le=25)
 
-    sort: Literal["relevance", "rating", "price", "eta"] = "relevance"
+    sort: Literal["relevance", "rating", "price", "eta", "nearest"] = "relevance"
 
     @field_validator("allergens", mode="before")
     @classmethod
@@ -88,11 +89,22 @@ class DishView(BaseModel):
 
 class RestaurantMatch(BaseModel):
     restaurant: RestaurantView
+    distance_km: float | None = Field(default=None, ge=0)
     matching_dishes: list[DishView]
     matched_dish_count: int
 
 
 class SearchResult(BaseModel):
+    requested_restaurant_status: (
+        Literal[
+            "available",
+            "not_found",
+            "closed",
+            "no_eligible_dishes",
+        ]
+        | None
+    ) = None
+
     restaurants: list[RestaurantMatch]
     matching_restaurant_count: int
     matching_dish_count: int
