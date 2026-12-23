@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from uuid import UUID
 
 from pydantic import ValidationError
 
@@ -47,6 +48,8 @@ SUPPORTED_ACTIONS = {
     "cart.clear": "update_cart",
     "cart.replace": "update_cart",
     "checkout.preview": "preview_order",
+    "orders.track": "track_order",
+    "orders.cancel": "cancel_order",
 }
 
 
@@ -249,6 +252,15 @@ class CommercePlanDriver:
         for step in execution.plan.steps[execution.cursor :]:
             action = step.action
 
+            if action.kind in {"orders.track", "orders.cancel"}:
+                if action.target.source != "id":
+                    return "ORDER_REFERENCE_REQUIRED"
+
+                try:
+                    UUID(action.target.value)
+                except (TypeError, ValueError, AttributeError):
+                    return "ORDER_REFERENCE_REQUIRED"
+
             if action.kind not in SUPPORTED_ACTIONS:
                 return "UNSUPPORTED_PLAN_ACTION"
 
@@ -310,6 +322,13 @@ class CommercePlanDriver:
 
         if SUPPORTED_ACTIONS.get(action.kind) == "update_cart":
             return await self.prepare_cart_edit(execution)
+
+        if action.kind in {"orders.track", "orders.cancel"}:
+            return PreparedCall(
+                step.id,
+                SUPPORTED_ACTIONS[action.kind],
+                {"order_id": action.target.value},
+            )
 
         if action.kind == "checkout.preview":
             return PreparedCall(step.id, "preview_order", {})

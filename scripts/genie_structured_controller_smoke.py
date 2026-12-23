@@ -214,6 +214,56 @@ async def verify_controller(base_url):
 
         print("PASS: Structured preview and trusted checkout confirmation")
 
+        placed_order_id = str(result.payload["order_id"])
+
+        # A fresh conversation has no previous order reference.
+        # The controller must resolve ownership independently.
+        with get_session_factory().begin() as session:
+            conversation_id = create_conversation(
+                session,
+                user_id,
+            ).id
+
+        result, _, tools, provider = await submit("show my orders")
+
+        assert result.status == "COMPLETED", result
+        assert not tools
+        assert provider is None
+
+        assert any(order["order_id"] == placed_order_id for order in result.payload["orders"])
+
+        print("PASS: Authenticated order history in a fresh conversation")
+
+        result, _, tools, provider = await submit("track my order")
+
+        assert result.status == "COMPLETED", result
+        assert result.kind == "ORDER_STATUS"
+        assert result.payload["order_id"] == placed_order_id
+        assert tools == ["track_order"]
+        assert provider is None
+
+        print("PASS: Real MCP tracking without LLM")
+
+        result, _, tools, provider = await submit("cancel my order")
+
+        assert result.status == "COMPLETED", result
+        assert result.kind == "ORDER_STATUS", result
+        assert result.payload["order_id"] == placed_order_id
+        assert result.payload["status"] == "CANCELLED"
+        assert tools == ["cancel_order"]
+        assert provider is None
+
+        print("PASS: Explicit cancellation through real MCP without LLM")
+
+        result, _, tools, provider = await submit(f"track order {uuid4()}")
+
+        assert result.kind == "TOOL_ERROR"
+        assert not tools
+        assert provider is None
+        assert result.payload["error_code"] == "ORDER_NOT_FOUND"
+
+        print("PASS: Unknown order rejected before tool execution")
+
         @asynccontextmanager
         async def guided_model(**kwargs):
             model_calls.append("guided")

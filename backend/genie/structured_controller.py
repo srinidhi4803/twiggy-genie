@@ -10,6 +10,7 @@ from backend.db import get_session_factory
 from backend.genie.agent_loop import AgentResult, finish_from_evidence
 from backend.genie.intent_authority import authorize_semantic_plan
 from backend.genie.intent_resolver import resolve_turn
+from backend.genie.order_workflows import prepare_order_request
 from backend.genie.plan_actions import CommercePlanDriver
 from backend.genie.plan_graph import run_plan
 from backend.genie.plan_state import (
@@ -363,6 +364,38 @@ async def run_structured_workflow(
             ), usage
 
         plan = authorization.plan
+
+    if (
+        resolution.route == "PLAN"
+        and plan is not None
+        and len(plan.steps) == 1
+        and plan.steps[0].action.kind
+        in {
+            "orders.history",
+            "orders.track",
+            "orders.cancel",
+        }
+    ):
+        original = plan
+
+        plan, immediate = await asyncio.to_thread(
+            prepare_order_request,
+            lease,
+            plan,
+        )
+
+        if immediate is not None:
+            state = complete_step(
+                start_step(
+                    IntentExecution(plan=original),
+                    original.steps[0].id,
+                ),
+                StepReceipt(step_id=original.steps[0].id),
+            )
+
+            await persist(state)
+
+            return immediate, usage
 
     if execution is None:
         execution = IntentExecution(

@@ -1238,3 +1238,156 @@ def test_running_structured_plan_prevents_turn_finalization(checkout_data):
 
     expire_execution(lease)
     assert recover_execution(lease)["status"] == "INTERRUPTED"
+
+
+def make_order_fixture(user_id, dish_id):
+    from backend.orders.checkout import place_order
+
+    with get_session_factory().begin() as session:
+        add_to_cart(
+            session,
+            user_id,
+            AddToCartRequest(
+                dish_id=dish_id,
+                quantity=1,
+            ),
+        )
+
+        preview = preview_order(session, user_id)
+
+        return place_order(
+            session,
+            user_id,
+            preview.confirmation_id,
+        ).order_id
+
+
+def resolve_order_fixture(user_id, conversation_id, message):
+    from backend.genie.intent_resolver import resolve_turn
+    from backend.genie.order_workflows import prepare_order_request
+    from backend.genie.schemas import ConversationContext
+
+    lease = start_turn(user_id, conversation_id, message)
+
+    try:
+        resolution = resolve_turn(
+            TurnRequest(
+                client_request_id=uuid4(),
+                message=message,
+            ),
+            ConversationContext(),
+            now=datetime.now(UTC),
+        )
+
+        assert resolution.route == "PLAN"
+
+        return prepare_order_request(
+            lease,
+            resolution.plan,
+        )
+
+    finally:
+        finish(lease, "Order resolution test")
+
+
+def test_structured_order_history_is_user_isolated(checkout_data):
+    own_user, other_user, dish_id, _ = checkout_data
+
+    own_order = make_order_fixture(own_user, dish_id)
+    foreign_order = make_order_fixture(other_user, dish_id)
+
+    with get_session_factory().begin() as session:
+        conversation_id = create_conversation(session, own_user).id
+
+    plan, result = resolve_order_fixture(
+        own_user,
+        conversation_id,
+        "show my orders",
+    )
+
+    assert plan is None
+
+    rows = result.payload["orders"]
+
+    assert [row["order_id"] for row in rows] == [str(own_order)]
+    assert str(foreign_order) not in result.text
+    assert "delivery_address" not in rows[0]
+
+
+def test_structured_foreign_order_target_is_rejected(checkout_data):
+    own_user, other_user, dish_id, _ = checkout_data
+
+    foreign_order = make_order_fixture(other_user, dish_id)
+
+    with get_session_factory().begin() as session:
+        conversation_id = create_conversation(session, own_user).id
+
+    for operation in ["track", "cancel"]:
+        plan, result = resolve_order_fixture(
+            own_user,
+            conversation_id,
+            f"{operation} order {foreign_order}",
+        )
+
+        assert plan is None
+        assert result.kind == "TOOL_ERROR"
+        assert result.payload["error_code"] == "ORDER_NOT_FOUND"
+
+    with get_session_factory().begin() as session:
+        assert session.get(Order, foreign_order).status == "PLACED"
+
+
+def test_structured_ambiguous_cancellation_requires_order_id(checkout_data):
+    user_id, _, dish_id, _ = checkout_data
+
+    first = make_order_fixture(user_id, dish_id)
+    second = make_order_fixture(user_id, dish_id)
+
+    with get_session_factory().begin() as session:
+        conversation_id = create_conversation(session, user_id).id
+
+    plan, result = resolve_order_fixture(
+        user_id,
+        conversation_id,
+        "cancel my order",
+    )
+
+    assert plan is None
+    assert result.kind == "CLARIFICATION"
+    assert str(first) in result.text
+    assert str(second) in result.text
+
+    plan, result = resolve_order_fixture(
+        user_id,
+        conversation_id,
+        "cancel my last order",
+    )
+
+    assert result is None
+
+    action = plan.steps[0].action
+
+    assert action.target.source == "id"
+    assert action.target.value == str(second)
+
+    with get_session_factory().begin() as session:
+        assert session.get(Order, first).status == "PLACED"
+        assert session.get(Order, second).status == "PLACED"
+
+
+def test_structured_cancel_question_is_not_authorization(checkout_data):
+    user_id, _, dish_id, _ = checkout_data
+
+    make_order_fixture(user_id, dish_id)
+
+    with get_session_factory().begin() as session:
+        conversation_id = create_conversation(session, user_id).id
+
+    plan, result = resolve_order_fixture(
+        user_id,
+        conversation_id,
+        "cancel my order?",
+    )
+
+    assert plan is None
+    assert result.kind == "CLARIFICATION"

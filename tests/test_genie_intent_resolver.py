@@ -496,3 +496,30 @@ def test_complex_selected_commands_are_not_autoexecuted(message):
     )
 
     assert result.route == "SEMANTIC"
+
+
+@pytest.mark.parametrize(
+    ("command", "kind"),
+    [
+        ("track", "orders.track"),
+        ("cancel", "orders.cancel"),
+    ],
+)
+def test_explicit_order_id_resolution(command, kind):
+    order_id = uuid4()
+
+    result = resolve(f"{command} order {order_id}")
+
+    assert result.route == "PLAN"
+
+    action = result.plan.steps[0].action
+
+    assert action.kind == kind
+    assert action.target.source == "id"
+    assert action.target.value == str(order_id)
+
+
+def test_conditional_order_cancellation_not_deterministic():
+    order_id = uuid4()
+
+    assert resolve(f"cancel order {order_id} only if it is late").route == "SEMANTIC"

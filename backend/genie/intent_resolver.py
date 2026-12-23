@@ -64,9 +64,18 @@ ORDER_ACTIONS = {
     "track my last order": "orders.track",
     "where is my order": "orders.track",
     "cancel my order": "orders.cancel",
+    "please cancel my order": "orders.cancel",
+    "cancel the order": "orders.cancel",
     "cancel my last order": "orders.cancel",
     "reorder my last order": "orders.reorder",
 }
+
+
+ORDER_ID_PATTERN = re.compile(
+    r"(?:please )?(track|cancel) order "
+    r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-"
+    r"[0-9a-f]{4}-[0-9a-f]{12})"
+)
 
 
 CONSENT_MESSAGES = {
@@ -446,6 +455,20 @@ def resolve_turn(
 
     if message in SIMPLE_ACTIONS:
         return single_action(SIMPLE_ACTIONS[message])
+
+    order_match = ORDER_ID_PATTERN.fullmatch(message)
+
+    if order_match is not None:
+        operation, order_id = order_match.groups()
+
+        return single_action(
+            f"orders.{operation}",
+            reason="explicit_order_id",
+            target={
+                "source": "id",
+                "value": order_id,
+            },
+        )
 
     if message in ORDER_ACTIONS:
         return single_action(
