@@ -14,6 +14,7 @@ from backend.genie.plan_state import (
     ChoiceReply,
     IntentExecution,
     resolve_choice,
+    selected_add_execution,
 )
 
 
@@ -107,6 +108,17 @@ def search_result(status=None, count=3):
         "restaurants": restaurants,
         "matching_restaurant_count": count,
         "matching_dish_count": count,
+        "budget_paise": 50000,
+    }
+
+
+def menu_result(*, available=True):
+    entry = search_result(count=1)["restaurants"][0]
+
+    return {
+        "restaurant": entry["restaurant"],
+        "dishes": entry["matching_dishes"] if available else [],
+        "matching_dish_count": 1 if available else 0,
         "budget_paise": 50000,
     }
 
@@ -291,6 +303,7 @@ def test_selected_alternative_resumes_without_repeating_search():
 
     continuation = SequenceExecutor(
         cart_result(version=4),
+        menu_result(),
         cart_result(version=5, dish_id="D0"),
     )
 
@@ -300,10 +313,11 @@ def test_selected_alternative_resumes_without_repeating_search():
 
     assert [name for name, _ in continuation.calls] == [
         "view_cart",
+        "get_menu",
         "add_to_cart",
     ]
 
-    arguments = continuation.calls[1][1]
+    arguments = continuation.calls[2][1]
 
     assert arguments["dish_id"] == "D0"
     assert arguments["quantity"] == 2
@@ -360,3 +374,65 @@ def test_alternative_search_failure_is_not_reported_as_success():
     assert state.status == "FAILED"
     assert "could not retrieve alternatives" in state.receipts[0].notice
     assert len(executor.calls) == 2
+
+
+@pytest.mark.parametrize("available", [True, False])
+def test_guided_selection_can_be_added_later(available):
+    waiting = execute(
+        IntentExecution(plan=proposal(guided=True)),
+        SequenceExecutor(
+            search_result(count=1),
+            cart_result(version=4),
+        ),
+    )["execution"]
+
+    selected = resolve_choice(
+        waiting,
+        ChoiceReply(
+            interaction_id=waiting.pending.id,
+            ordinal=1,
+        ),
+        cart_version=4,
+        now=datetime.now(UTC),
+    )
+
+    resumed = selected_add_execution(
+        selected,
+        quantity=2,
+        cart_version=4,
+        now=datetime.now(UTC),
+    )
+
+    responses = [
+        cart_result(version=4),
+        menu_result(available=available),
+    ]
+
+    if available:
+        responses.append(cart_result(version=5, dish_id="D0"))
+
+    executor = SequenceExecutor(*responses)
+
+    result = execute(resumed, executor)["execution"]
+
+    assert executor.calls[0][0] == "view_cart"
+    assert executor.calls[1][0] == "get_menu"
+
+    menu_args = executor.calls[1][1]
+
+    assert menu_args["restaurant_id"] == "R0"
+    assert menu_args["filters"]["quantity"] == 2
+    assert menu_args["filters"]["allergens"] == ["peanut"]
+    assert menu_args["filters"]["max_eta_minutes"] == 30
+
+    if available:
+        assert result.status == "COMPLETED"
+        assert executor.calls[2][0] == "add_to_cart"
+        assert executor.calls[2][1]["dish_id"] == "D0"
+        assert executor.calls[2][1]["quantity"] == 2
+        assert result.selected_option is None
+
+    else:
+        assert result.status == "FAILED"
+        assert result.failure_code == "SELECTION_NO_LONGER_ELIGIBLE"
+        assert len(executor.calls) == 2

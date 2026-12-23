@@ -263,6 +263,34 @@ async def verify_controller(base_url):
 
         print("PASS: Persisted recommendation selection without another LLM call")
 
+        chosen_id = context.intent_execution.selected_option.resource_id
+
+        result, context, tools, provider = await submit("add it to my cart")
+
+        assert result.status == "COMPLETED", result
+        assert result.kind == "CART"
+        assert tools == ["view_cart", "get_menu", "add_to_cart"]
+        assert result.payload["items"][0]["dish_id"] == chosen_id
+        assert result.payload["items"][0]["quantity"] == 1
+        assert provider is None
+        assert model_calls == ["guided"]
+
+        print("PASS: Selected dish added through MCP without LLM or repeated search")
+
+        result, context, tools, provider = await submit("add it")
+
+        assert result.kind == "CLARIFICATION"
+        assert not tools
+        assert provider is None
+
+        with get_session_factory().begin() as session:
+            cart = view_cart(session, user_id)
+
+            assert len(cart.items) == 1
+            assert cart.items[0].quantity == 1
+
+        print("PASS: Consumed selection cannot cause accidental repeated addition")
+
         @asynccontextmanager
         async def mutating_model(**kwargs):
             model_calls.append("mutation")

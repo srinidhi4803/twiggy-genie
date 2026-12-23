@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 from pydantic import ValidationError
 
 from backend.cart.schemas import CartConstraints, CartView
-from backend.catalogue.schemas import SearchFilters, SearchResult
+from backend.catalogue.schemas import MenuResult, SearchFilters, SearchResult
 from backend.genie.executor import merge_constraints
 from backend.genie.intents import (
     CartAddAction,
@@ -175,6 +175,7 @@ def receipt_for_call(
                 EntityOption(
                     entity="dish",
                     resource_id=dish.id,
+                    restaurant_id=match.restaurant.id,
                     label=(
                         f"{dish.name[:75]} - {match.restaurant.name[:60]}"
                         f" - INR {dish.line_total_paise / 100:.2f}"
@@ -409,6 +410,51 @@ class CommercePlanDriver:
             expires_at=datetime.now(UTC) + timedelta(minutes=5),
         )
 
+    async def revalidate_selected_dish(
+        self,
+        selected,
+        requirements,
+        quantity,
+    ):
+        if selected.restaurant_id is None:
+            return RejectedStep("SELECTION_NO_LONGER_ELIGIBLE")
+
+        constraints = combine_cart_constraints(requirements)
+
+        try:
+            filters = SearchFilters(
+                **constraints.model_dump(),
+                max_price=minimum(item.max_price for item in requirements),
+                spice_min=maximum(item.spice_min for item in requirements),
+                spice_max=minimum(item.spice_max for item in requirements),
+                min_rating=maximum(item.min_rating for item in requirements),
+                quantity=quantity,
+                limit=25,
+            )
+        except ValidationError:
+            return RejectedStep("INVALID_SEARCH_CONSTRAINTS")
+
+        result = await self.executor.execute(
+            "get_menu",
+            {
+                "restaurant_id": selected.restaurant_id,
+                "filters": filters.model_dump(exclude_none=True),
+            },
+        )
+
+        if not result.ok:
+            return RejectedStep(result.error_code or "MENU_READ_FAILED")
+
+        menu = MenuResult.model_validate(result.data)
+
+        if menu.restaurant.id != selected.restaurant_id or not any(
+            dish.id == selected.resource_id and dish.restaurant_id == selected.restaurant_id
+            for dish in menu.dishes
+        ):
+            return RejectedStep("SELECTION_NO_LONGER_ELIGIBLE")
+
+        return None
+
     async def prepare_addition(self, execution):
         step = execution.current_step
         action = step.action
@@ -483,6 +529,21 @@ class CommercePlanDriver:
 
         if action.constraints is not None:
             requirements.append(action.constraints)
+
+        if execution.selected_option is not None:
+            expiry = execution.selected_expires_at
+
+            if expiry is None or datetime.now(UTC) >= expiry:
+                return RejectedStep("SELECTION_EXPIRED")
+
+            rejection = await self.revalidate_selected_dish(
+                selected,
+                requirements,
+                action.quantity,
+            )
+
+            if rejection is not None:
+                return rejection
 
         constraints = combine_cart_constraints(requirements)
 

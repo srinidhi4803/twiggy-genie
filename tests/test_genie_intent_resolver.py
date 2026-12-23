@@ -7,11 +7,15 @@ from backend.cart.schemas import CartLine, CartView
 from backend.genie.intent_resolver import resolve_turn
 from backend.genie.intents import IntentPlan
 from backend.genie.plan_state import (
+    ChoiceReply,
     EntityOption,
     IntentExecution,
     PendingInteraction,
+    StepReceipt,
+    complete_step,
     fail_step,
     offer_interaction,
+    resolve_choice,
     start_step,
 )
 from backend.genie.schemas import ConversationContext, TurnRequest
@@ -344,3 +348,151 @@ def test_unknown_mutation_blocks_new_workflow():
 
     assert result.route == "BLOCKED"
     assert result.reason == "prior_execution_unresolved"
+
+
+def selected_context():
+    plan = IntentPlan.model_validate(
+        {
+            "constraints": {
+                "diet": "veg",
+                "allergens": ["peanut"],
+                "budget": 400,
+                "max_eta_minutes": 30,
+            },
+            "steps": [
+                {
+                    "id": "find",
+                    "action": {
+                        "kind": "discovery.guided",
+                        "constraints": {
+                            "max_price": 200,
+                        },
+                    },
+                },
+            ],
+        }
+    )
+
+    dish = EntityOption(
+        entity="dish",
+        resource_id="dish-a",
+        label="Eligible dish",
+        restaurant_id="restaurant-a",
+    )
+
+    state = start_step(IntentExecution(plan=plan), "find")
+
+    state = complete_step(
+        state,
+        StepReceipt(
+            step_id="find",
+            entities=[dish],
+            requires_selection=True,
+        ),
+    )
+
+    state = offer_interaction(
+        state,
+        PendingInteraction(
+            kind="choice",
+            resume_plan=False,
+            question="Which dish?",
+            options=[dish],
+            cart_version=3,
+            expires_at=NOW + timedelta(minutes=5),
+        ),
+    )
+
+    state = resolve_choice(
+        state,
+        ChoiceReply(
+            interaction_id=state.pending.id,
+            ordinal=1,
+        ),
+        cart_version=3,
+        now=NOW,
+    )
+
+    return ConversationContext(intent_execution=state)
+
+
+@pytest.mark.parametrize(
+    ("message", "quantity"),
+    [
+        ("add it", 1),
+        ("Add that dish to my cart", 1),
+        ("please add the selected dish", 1),
+        ("add two of those to my cart", 2),
+        ("add 3 of it", 3),
+    ],
+)
+def test_selected_add_without_model(message, quantity):
+    result = resolve(
+        message,
+        selected_context(),
+        cart_snapshot(version=3),
+    )
+
+    assert result.route == "SELECTED_ADD"
+
+    execution = result.execution
+
+    assert execution.cursor == 1
+    assert execution.status == "READY"
+    assert execution.selected_option.resource_id == "dish-a"
+    assert execution.current_step.action.kind == "cart.add"
+    assert execution.current_step.action.quantity == quantity
+    assert execution.plan.constraints.budget == 400
+    assert execution.plan.constraints.allergens == ["peanut"]
+    assert execution.plan.steps[0].action.constraints.max_price == 200
+
+
+def test_selected_add_rejects_cart_change():
+    result = resolve(
+        "add it",
+        selected_context(),
+        cart_snapshot(version=4),
+    )
+
+    assert result.route == "BLOCKED"
+
+
+def test_selected_add_rejects_expired_selection():
+    context = selected_context()
+
+    result = resolve_turn(
+        TurnRequest(
+            client_request_id=uuid4(),
+            message="add it",
+        ),
+        context,
+        cart=cart_snapshot(version=3),
+        now=NOW + timedelta(minutes=6),
+    )
+
+    assert result.route == "BLOCKED"
+
+
+def test_selected_add_requires_actual_selection():
+    result = resolve("add it", cart=cart_snapshot())
+
+    assert result.route == "PLAN"
+    assert result.plan.steps[0].action.kind == "conversation.clarify"
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "do not add it",
+        "add it if it arrives faster",
+        "add it, but without dairy",
+    ],
+)
+def test_complex_selected_commands_are_not_autoexecuted(message):
+    result = resolve(
+        message,
+        selected_context(),
+        cart_snapshot(version=3),
+    )
+
+    assert result.route == "SEMANTIC"

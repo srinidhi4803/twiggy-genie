@@ -5,12 +5,18 @@ from typing import Literal
 
 from backend.cart.schemas import CartView
 from backend.genie.intents import IntentPlan
-from backend.genie.plan_state import ChoiceReply
+from backend.genie.plan_state import (
+    ChoiceReply,
+    IntentExecution,
+    PlanTransitionError,
+    selected_add_execution,
+)
 from backend.genie.schemas import ConversationContext, TurnRequest
 
 ResolutionRoute = Literal[
     "PLAN",
     "PENDING_CHOICE",
+    "SELECTED_ADD",
     "TRUSTED_CHECKOUT",
     "SEMANTIC",
     "BLOCKED",
@@ -23,6 +29,7 @@ class IntentResolution:
     reason: str
     plan: IntentPlan | None = None
     choice: ChoiceReply | None = None
+    execution: IntentExecution | None = None
 
 
 # These are whole-message interactions, not keyword triggers.
@@ -320,6 +327,68 @@ def resolve_quantity(
     )
 
 
+SELECTED_ADD_PATTERN = re.compile(
+    r"(?:please )?add "
+    r"(?:(?P<amount>[a-z]+|[0-9]{1,3}) of )?"
+    r"(?P<target>it|this(?: dish)?|that(?: dish)?|"
+    r"those|these|(?:the )?selected dish)"
+    r"(?: to (?:my|the) cart)?"
+)
+
+
+def resolve_selected_add(
+    message,
+    context,
+    *,
+    cart,
+    now,
+):
+    match = SELECTED_ADD_PATTERN.fullmatch(message)
+
+    if match is None:
+        return None
+
+    amount = match.group("amount")
+    quantity = parse_number(amount) if amount is not None else 1
+
+    if (
+        quantity is None
+        or not 1 <= quantity <= 100
+        or (amount is None and match.group("target") in {"these", "those"})
+    ):
+        return clarification(
+            "How many portions would you like to add?",
+            "invalid_selected_quantity",
+        )
+
+    previous = context.intent_execution
+
+    if previous is None or previous.status != "REPLAN_REQUIRED" or previous.selected_option is None:
+        return clarification(
+            "Which dish would you like me to add?",
+            "missing_selected_dish",
+        )
+
+    if cart is None:
+        return IntentResolution("BLOCKED", "selection_cart_missing")
+
+    try:
+        execution = selected_add_execution(
+            previous,
+            quantity=quantity,
+            cart_version=cart.version,
+            now=now,
+        )
+    except PlanTransitionError:
+        return IntentResolution("BLOCKED", "selection_stale")
+
+    return IntentResolution(
+        route="SELECTED_ADD",
+        reason="explicit_selected_dish_addition",
+        execution=execution,
+    )
+
+
 def resolve_turn(
     request: TurnRequest,
     context: ConversationContext,
@@ -356,6 +425,16 @@ def resolve_turn(
 
     if choice is not None:
         return choice
+
+    selected_add = resolve_selected_add(
+        message,
+        context,
+        cart=cart,
+        now=now,
+    )
+
+    if selected_add is not None:
+        return selected_add
 
     if message in CONSENT_MESSAGES:
         # The existing consent controller must validate whether

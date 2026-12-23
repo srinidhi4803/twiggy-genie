@@ -117,6 +117,16 @@ def render_execution(result):
         elif execution.failure_code == "ITEM_NOT_IN_CART":
             message = "I couldn't identify that item in your cart."
 
+        elif execution.failure_code in {
+            "SELECTION_EXPIRED",
+            "SELECTION_NO_LONGER_ELIGIBLE",
+            "STALE_CART_VERSION",
+        }:
+            message = (
+                "That selected dish or cart is no longer current. "
+                "Please choose an eligible dish again."
+            )
+
         elif execution.failure_code == "INVALID_QUANTITY":
             message = "That quantity change is not valid."
 
@@ -267,7 +277,10 @@ async def run_structured_workflow(
             text="There is no current checkout preview to approve.",
         ), usage
 
-    if resolution.route == "PENDING_CHOICE":
+    if resolution.route == "SELECTED_ADD":
+        execution = resolution.execution
+
+    elif resolution.route == "PENDING_CHOICE":
         execution = resolve_choice(
             context.intent_execution,
             resolution.choice,

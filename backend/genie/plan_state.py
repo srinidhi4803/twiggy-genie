@@ -4,7 +4,7 @@ from uuid import UUID, uuid4
 
 from pydantic import AwareDatetime, Field, model_validator
 
-from backend.genie.intents import Contract, IntentPlan, IntentStep, StepId
+from backend.genie.intents import Contract, DiscoveryAction, IntentPlan, IntentStep, StepId
 
 PlanStatus = Literal[
     "READY",
@@ -28,6 +28,7 @@ class EntityOption(Contract):
     entity: Literal["dish", "restaurant", "order"]
     resource_id: str = Field(min_length=1, max_length=100)
     label: str = Field(min_length=1, max_length=200)
+    restaurant_id: str | None = Field(default=None, min_length=1, max_length=16)
 
 
 class PendingInteraction(Contract):
@@ -92,6 +93,7 @@ class IntentExecution(Contract):
     pending: PendingInteraction | None = None
     selected_option: EntityOption | None = None
     selected_cart_version: int | None = Field(default=None, strict=True, ge=0)
+    selected_expires_at: AwareDatetime | None = None
 
     clarification_answer: str | None = Field(default=None, min_length=1, max_length=4000)
 
@@ -146,6 +148,9 @@ class IntentExecution(Contract):
 
         if (self.selected_option is None) != (self.selected_cart_version is None):
             raise ValueError("Selection cart version is inconsistent")
+
+        if self.selected_expires_at is not None and self.selected_option is None:
+            raise ValueError("Selection expiry requires a selected option")
 
         if self.clarification_answer is not None and self.status != "REPLAN_REQUIRED":
             raise ValueError("Clarification requires replanning")
@@ -212,6 +217,7 @@ def complete_step(
         status=("COMPLETED" if len(receipts) == len(execution.plan.steps) else "READY"),
         selected_option=None,
         selected_cart_version=None,
+        selected_expires_at=None,
     )
 
 
@@ -229,6 +235,7 @@ def offer_interaction(
         pending=interaction,
         selected_option=None,
         selected_cart_version=None,
+        selected_expires_at=None,
     )
 
 
@@ -281,6 +288,7 @@ def resolve_choice(
         pending=None,
         selected_option=selected,
         selected_cart_version=pending.cart_version,
+        selected_expires_at=pending.expires_at,
         status=(
             "READY"
             if execution.current_step is not None and pending.resume_plan
@@ -330,6 +338,7 @@ def fail_step(
         failure_code=code,
         selected_option=None,
         selected_cart_version=None,
+        selected_expires_at=None,
     )
 
 
@@ -349,5 +358,88 @@ def abandon_plan(
         pending=None,
         selected_option=None,
         selected_cart_version=None,
+        selected_expires_at=None,
         clarification_answer=None,
+    )
+
+
+def selected_add_execution(
+    previous: IntentExecution,
+    *,
+    quantity: int,
+    cart_version: int,
+    now: datetime,
+) -> IntentExecution:
+    """Continue from an actual, explicitly selected catalogue result."""
+
+    require_status(previous, "REPLAN_REQUIRED")
+
+    selected = previous.selected_option
+
+    if (
+        selected is None
+        or selected.entity != "dish"
+        or selected.restaurant_id is None
+        or previous.selected_expires_at is None
+        or now >= previous.selected_expires_at
+        or previous.selected_cart_version != cart_version
+    ):
+        raise PlanTransitionError("Selected dish is stale or unavailable")
+
+    sources = [
+        (step, receipt)
+        for step, receipt in zip(
+            previous.plan.steps,
+            previous.receipts,
+            strict=False,
+        )
+        if isinstance(step.action, DiscoveryAction) and selected in receipt.entities
+    ]
+
+    if len(sources) != 1:
+        raise PlanTransitionError("Selection lacks an unambiguous discovery receipt")
+
+    source, receipt = sources[0]
+
+    plan = IntentPlan.model_validate(
+        {
+            "constraints": previous.plan.constraints.model_dump(),
+            "steps": [
+                {
+                    "id": "selected_discovery",
+                    "action": source.action.model_dump(),
+                },
+                {
+                    "id": "add_selected",
+                    "depends_on": ["selected_discovery"],
+                    "action": {
+                        "kind": "cart.add",
+                        "target": {
+                            "source": "step_result",
+                            "from_step": "selected_discovery",
+                        },
+                        "quantity": quantity,
+                    },
+                },
+            ],
+        }
+    )
+
+    # Carry forward an actual receipt, not a new or fabricated search.
+    selected_receipt = StepReceipt.model_validate(
+        {
+            **receipt.model_dump(),
+            "step_id": "selected_discovery",
+            "entities": [selected.model_dump()],
+            "requires_selection": True,
+        }
+    )
+
+    return IntentExecution(
+        plan=plan,
+        receipts=[selected_receipt],
+        selected_option=selected,
+        selected_cart_version=cart_version,
+        selected_expires_at=previous.selected_expires_at,
+        require_explicit_selection=True,
     )
