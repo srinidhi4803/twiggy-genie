@@ -206,3 +206,151 @@ def test_unsupported_mutation_rejected_independently():
     )
 
     assert not authorize("Recommend some food", plan).ok
+
+
+def with_constraints(*, plan_constraints=None, step_constraints=None):
+    payload = proposal().model_dump()
+
+    if plan_constraints is not None:
+        payload["constraints"] = plan_constraints
+
+    if step_constraints is not None:
+        payload["steps"][0]["action"]["constraints"] = step_constraints
+
+    return IntentPlan.model_validate(payload)
+
+
+def test_model_rating_floor_removed():
+    plan = with_constraints(
+        plan_constraints={"min_rating": 4.0},
+        step_constraints={
+            "min_rating": 4.8,
+            "ranking": "rating",
+        },
+    )
+
+    result = authorize("Order one meal, choose for me.", plan)
+
+    assert result.ok, result.question
+    assert result.plan.constraints.min_rating is None
+
+    discovery = result.plan.steps[0].action
+
+    assert discovery.constraints.min_rating is None
+    assert discovery.constraints.ranking == "rating"
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Order one meal with at least 4.5 stars.",
+        "Order one meal with a rating of at least 4.5.",
+        "Order one meal rated 4.5 or higher.",
+    ],
+)
+def test_explicit_rating_threshold_preserved(message):
+    result = authorize(
+        message,
+        with_constraints(
+            step_constraints={"min_rating": 5.0},
+        ),
+    )
+
+    assert result.ok, result.question
+    assert result.plan.constraints.min_rating == 4.5
+    assert result.plan.constraints.budget == PROFILE.budget
+    assert result.plan.steps[0].action.constraints.min_rating is None
+
+
+def test_rating_does_not_become_four_rupee_budget():
+    result = authorize(
+        "Order one dish with at least four stars, under INR 350.",
+        proposal(),
+    )
+
+    assert result.ok, result.question
+    assert result.plan.constraints.min_rating == 4.0
+    assert result.plan.constraints.budget == 350
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Order a meal with rating under 4.",
+        "Order a meal rated exactly 4.",
+        "Order a meal with at least 7 stars.",
+        "Order a meal with dish rating of 4.5.",
+    ],
+)
+def test_unsupported_rating_requires_clarification(message):
+    assert not authorize(message, proposal()).ok
+
+
+def test_redundant_per_item_limit_removed():
+    result = authorize(
+        "Order one meal under INR 350, within 35 minutes.",
+        with_constraints(
+            step_constraints={
+                "max_price": 350,
+                "budget": 400,
+                "max_eta_minutes": 60,
+                "min_rating": 4.0,
+            },
+        ),
+    )
+
+    assert result.ok, result.question
+
+    assert result.plan.constraints.budget == 350
+    assert result.plan.constraints.max_eta_minutes == 35
+    assert result.plan.constraints.max_price is None
+
+    local = result.plan.steps[0].action.constraints
+
+    assert local.budget is None
+    assert local.max_price is None
+    assert local.max_eta_minutes is None
+    assert local.min_rating is None
+
+
+@pytest.mark.parametrize(
+    "invented",
+    [
+        {"budget": 50},
+        {"max_price": 50},
+        {"max_eta_minutes": 10},
+    ],
+)
+@pytest.mark.parametrize("scope", ["plan", "step"])
+def test_unverified_numeric_cap_requires_clarification(invented, scope):
+    plan = with_constraints(
+        plan_constraints=invented if scope == "plan" else None,
+        step_constraints=invented if scope == "step" else None,
+    )
+
+    result = authorize("Order one meal.", plan)
+
+    assert not result.ok
+    assert result.question
+
+
+def test_explicit_per_item_cap_is_preserved():
+    result = authorize(
+        "Order two meals under INR 200 each, budget INR 450.",
+        proposal(quantity=2),
+    )
+
+    assert result.ok
+    assert result.plan.constraints.max_price == 200
+    assert result.plan.constraints.budget == 450
+
+
+def test_model_cannot_tighten_explicit_budget():
+    result = authorize(
+        "Order a meal under INR 350.",
+        with_constraints(
+            step_constraints={"budget": 150},
+        ),
+    )
+
+    assert not result.ok

@@ -226,6 +226,129 @@ def extract_limits(message):
     return budget, max_price, eta
 
 
+RATING_NUMBER = r"(?:[0-9]+(?:\.[0-9]+)?|zero|one|two|three|four|five)"
+
+RATING_VALUE = re.compile(
+    r"\b(?:rating(?:\s+of)?|rated)\s*(?::|=)?\s*"
+    r"(?:(?:at least|above|over|more than|minimum(?: of)?|"
+    r"under|below|less than|at most|no more than|exactly)\s+)?"
+    r"(?P<leading>" + RATING_NUMBER + r")\b"
+    r"|\b(?P<trailing>" + RATING_NUMBER + r")"
+    r"\s*\+?\s*-?\s*(?:stars?|starred)\b"
+)
+
+UNSUPPORTED_RATING_BOUND = re.compile(
+    r"\b(?:under|below|less than|at most|no more than|exactly)\s+"
+    r"(?:(?:a\s+)?(?:restaurant\s+)?"
+    r"(?:rating(?:\s+of)?|rated)\s+)?$"
+)
+
+
+def extract_rating_floor(message):
+    matches = list(RATING_VALUE.finditer(message))
+
+    if not matches:
+        return None, message, False
+
+    if re.search(
+        r"\b(?:dish|item|food)\s+(?:rating|rated)\b",
+        message,
+    ):
+        # The existing intent rating field refers to the restaurant.
+        return None, message, True
+
+    ratings = []
+    scrubbed = list(message)
+
+    for match in matches:
+        field = "leading" if match.group("leading") else "trailing"
+
+        token = match.group(field)
+        number_start = match.start(field)
+
+        before = message[max(0, number_start - 80) : number_start]
+
+        if UNSUPPORTED_RATING_BOUND.search(before):
+            return None, message, True
+
+        rating = float(NUMBER_WORDS[token]) if token in NUMBER_WORDS else float(token)
+
+        if not 0 <= rating <= 5:
+            return None, message, True
+
+        ratings.append(rating)
+
+        # Keep rating numbers out of monetary-limit extraction.
+        scrubbed[match.start() : match.end()] = " " * (match.end() - match.start())
+
+    if len(set(ratings)) != 1:
+        return None, message, True
+
+    return ratings[0], "".join(scrubbed), False
+
+
+def proposed_constraints(plan):
+    requirements = [plan.constraints]
+
+    for step in plan.steps:
+        constraints = getattr(step.action, "constraints", None)
+
+        if constraints is not None:
+            requirements.append(constraints)
+
+    return requirements
+
+
+def verify_numeric_limits(plan, protected, max_price):
+    # A total budget also bounds the price of an individual item.
+    price_bound = strictest(max_price, protected.budget)
+
+    bounds = {
+        "budget": protected.budget,
+        "max_price": price_bound,
+        "max_eta_minutes": protected.max_eta_minutes,
+    }
+
+    questions = {
+        "budget": "What total budget would you like me to use?",
+        "max_price": "What maximum price per dish would you like?",
+        "max_eta_minutes": "What maximum delivery time would you prefer?",
+    }
+
+    for requirement in proposed_constraints(plan):
+        for field, authorized in bounds.items():
+            proposed = getattr(requirement, field)
+
+            if proposed is not None and (authorized is None or proposed < authorized):
+                # A stricter model-only limit is not user authorization.
+                return questions[field]
+
+    return None
+
+
+def strip_model_numeric_limits(plan):
+    payload = plan.model_dump()
+
+    blocks = [payload["constraints"]]
+
+    for step in payload["steps"]:
+        constraints = step["action"].get("constraints")
+
+        if constraints is not None:
+            blocks.append(constraints)
+
+    for block in blocks:
+        for field in (
+            "budget",
+            "max_price",
+            "max_eta_minutes",
+            "min_rating",
+        ):
+            block[field] = None
+
+    return IntentPlan.model_validate(payload)
+
+
 def authorize_semantic_plan(
     message,
     plan,
@@ -315,7 +438,14 @@ def authorize_semantic_plan(
     if unresolved:
         return reject("Which exact ingredient or allergen should I exclude?")
 
-    budget, max_price, eta = extract_limits(value)
+    rating, limits_message, unresolved_rating = extract_rating_floor(value)
+
+    if unresolved_rating:
+        return reject(
+            "What minimum restaurant rating would you prefer, on a scale of zero to five?"
+        )
+
+    budget, max_price, eta = extract_limits(limits_message)
 
     if any(item is not None and item < 1 for item in (budget, max_price, eta)):
         return reject("Please provide a valid budget or delivery time.")
@@ -363,6 +493,19 @@ def authorize_semantic_plan(
         ),
     )
 
+    numeric_question = verify_numeric_limits(
+        plan,
+        protected,
+        max_price,
+    )
+
+    if numeric_question is not None:
+        return reject(numeric_question)
+
+    # Reconstruct numeric limits from trusted request evidence.
+    # Preserve model-derived dietary and allergen restrictions.
+    plan = strip_model_numeric_limits(plan)
+
     protected = merge_constraints(
         protected,
         plan.constraints,
@@ -372,7 +515,8 @@ def authorize_semantic_plan(
         {
             **plan.constraints.model_dump(),
             **protected.model_dump(),
-            "max_price": strictest(plan.constraints.max_price, max_price),
+            "max_price": max_price,
+            "min_rating": rating,
         }
     )
 
