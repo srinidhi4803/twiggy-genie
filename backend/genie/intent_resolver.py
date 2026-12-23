@@ -17,6 +17,7 @@ ResolutionRoute = Literal[
     "PLAN",
     "PENDING_CHOICE",
     "SELECTED_ADD",
+    "RELATIVE_SWAP",
     "TRUSTED_CHECKOUT",
     "SEMANTIC",
     "BLOCKED",
@@ -30,6 +31,7 @@ class IntentResolution:
     plan: IntentPlan | None = None
     choice: ChoiceReply | None = None
     execution: IntentExecution | None = None
+    target_dish_id: str | None = None
 
 
 # These are whole-message interactions, not keyword triggers.
@@ -398,6 +400,106 @@ def resolve_selected_add(
     )
 
 
+RELATIVE_SWAP_PATTERN = re.compile(
+    r"(?:please )?(?:swap|replace|change) "
+    r"(?:the |my )?(?P<target>[^,;!?]+?) "
+    r"(?:for|with|to) (?:something|a dish|another dish) "
+    r"(?:less spicy|milder)"
+)
+
+QUANTITY_PREVIEW_PATTERN = re.compile(
+    r"(?P<quantity>(?:make|set|change|increase|decrease) .+?)"
+    r",? (?:and then|then|and) "
+    r"(?:checkout|preview checkout|preview the order|"
+    r"preview my order|review my order)"
+)
+
+
+def resolve_relative_swap(message, cart):
+    match = RELATIVE_SWAP_PATTERN.fullmatch(message)
+
+    if match is None:
+        return None
+
+    if cart is None or not cart.items:
+        return clarification(
+            "Which item in your cart would you like to replace?",
+            "missing_swap_target",
+        )
+
+    target = match.group("target")
+
+    if target in {"it", "this", "that", "this dish", "that dish"}:
+        matches = list(cart.items)
+
+    else:
+        matches = [item for item in cart.items if normalize_message(item.name) == target]
+
+        if not matches:
+            # A partial name can identify a cart item only if
+            # the complete token sequence uniquely matches it.
+            requested = re.findall(r"\w+", target)
+
+            if not requested:
+                return clarification(
+                    "Which exact dish should I replace?",
+                    "missing_swap_target",
+                )
+
+            for item in cart.items:
+                tokens = re.findall(r"\w+", item.name.casefold())
+                size = len(requested)
+
+                if any(
+                    tokens[index : index + size] == requested
+                    for index in range(len(tokens) - size + 1)
+                ):
+                    matches.append(item)
+
+    if len(matches) != 1:
+        return clarification(
+            "Which exact dish in your cart should I replace?",
+            "ambiguous_swap_target",
+        )
+
+    return IntentResolution(
+        route="RELATIVE_SWAP",
+        reason="explicit_milder_replacement",
+        target_dish_id=matches[0].dish_id,
+    )
+
+
+def resolve_quantity_preview(message, cart):
+    match = QUANTITY_PREVIEW_PATTERN.fullmatch(message)
+
+    if match is None:
+        return None
+
+    quantity = resolve_quantity(match.group("quantity"), cart)
+
+    if quantity is None:
+        return None
+
+    if quantity.plan.steps[0].action.kind == "conversation.clarify":
+        return quantity
+
+    payload = quantity.plan.model_dump()
+
+    payload["steps"].append(
+        {
+            "id": "preview",
+            "depends_on": [payload["steps"][0]["id"]],
+            "action": {"kind": "checkout.preview"},
+        }
+    )
+
+    return IntentResolution(
+        route="PLAN",
+        reason="explicit_quantity_then_preview",
+        plan=IntentPlan.model_validate(payload),
+    )
+
+
 def resolve_turn(
     request: TurnRequest,
     context: ConversationContext,
@@ -444,6 +546,16 @@ def resolve_turn(
 
     if selected_add is not None:
         return selected_add
+
+    swap = resolve_relative_swap(message, cart)
+
+    if swap is not None:
+        return swap
+
+    composite = resolve_quantity_preview(message, cart)
+
+    if composite is not None:
+        return composite
 
     if message in CONSENT_MESSAGES:
         # The existing consent controller must validate whether

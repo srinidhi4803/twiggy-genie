@@ -305,3 +305,159 @@ def test_unverified_replacement_rejected_before_execution():
 
     assert result.failure_code == "REPLACEMENT_DISCOVERY_REQUIRED"
     assert executor.calls == []
+
+
+def replacement_menu(*, available=True):
+    return {
+        "restaurant": {
+            "id": "R1",
+            "name": "Test Kitchen",
+            "city": "Test City",
+            "cuisine": "Indian",
+            "rating": 4.5,
+            "open_hours": "10:00-22:00",
+            "is_open": True,
+            "price_band": 2,
+        },
+        "dishes": [
+            {
+                "id": "D2",
+                "restaurant_id": "R1",
+                "name": "Mild Vegetable Bowl",
+                "veg_type": "veg",
+                "jain_friendly": True,
+                "spice_level": 1,
+                "allergens": [],
+                "price_paise": 10000,
+                "price_rupees": 100,
+                "quantity": 2,
+                "line_total_paise": 20000,
+                "prep_minutes": 12,
+                "eta_minutes": 20,
+                "rating": 4.5,
+            }
+        ]
+        if available
+        else [],
+        "matching_dish_count": 1 if available else 0,
+        "budget_paise": 100000,
+    }
+
+
+def milder_plan():
+    from backend.cart.schemas import CartView
+    from backend.genie.cart_workflows import build_milder_replacement
+    from backend.genie.schemas import ConversationContext
+
+    original = CartView.model_validate(cart(line("D1", "Spicy Vegetable Bowl", 2)))
+
+    execution, error = build_milder_replacement(
+        original,
+        original.items[0],
+        3,
+        ConversationContext(),
+    )
+
+    assert error is None
+
+    return execution
+
+
+@pytest.mark.parametrize("available", [True, False])
+def test_relative_swap_requires_choice_and_revalidates(available):
+    original = cart(line("D1", "Spicy Vegetable Bowl", 2))
+
+    initial = Executor(
+        replacement_menu(),
+        original,
+    )
+
+    waiting = run(milder_plan(), initial)
+
+    assert waiting.status == "WAITING_FOR_INPUT"
+
+    assert [name for name, _ in initial.calls] == [
+        "get_menu",
+        "view_cart",
+    ]
+
+    assert initial.calls[0][1]["filters"]["spice_max"] == 2
+    assert initial.calls[0][1]["filters"]["quantity"] == 2
+
+    resumed = resolve_choice(
+        waiting,
+        ChoiceReply(
+            interaction_id=waiting.pending.id,
+            ordinal=1,
+        ),
+        cart_version=4,
+        now=datetime.now(UTC),
+    )
+
+    responses = [
+        original,
+        replacement_menu(available=available),
+    ]
+
+    if available:
+        responses.append(cart(line("D2", "Mild Vegetable Bowl", 2), version=5))
+
+    executor = Executor(*responses)
+    completed = run(resumed, executor)
+
+    if available:
+        assert completed.status == "COMPLETED"
+
+        assert [name for name, _ in executor.calls] == [
+            "view_cart",
+            "get_menu",
+            "update_cart",
+        ]
+
+        arguments = executor.calls[2][1]
+
+        assert arguments["operation"] == "replace"
+        assert arguments["dish_id"] == "D1"
+        assert arguments["replacement_dish_id"] == "D2"
+        assert arguments["quantity"] == 2
+        assert arguments["expected_version"] == 4
+
+    else:
+        assert completed.status == "FAILED"
+        assert completed.failure_code == "SELECTION_NO_LONGER_ELIGIBLE"
+        assert len(executor.calls) == 2
+
+
+def test_relative_swap_does_not_mutate_changed_cart():
+    executor = Executor(
+        replacement_menu(),
+        cart(line("D1", "Spicy Vegetable Bowl", 3), version=5),
+    )
+
+    result = run(milder_plan(), executor)
+
+    assert result.status == "FAILED"
+    assert result.failure_code == "STALE_CART_VERSION"
+
+    assert [name for name, _ in executor.calls] == [
+        "get_menu",
+        "view_cart",
+    ]
+
+
+def test_relative_swap_cannot_invent_lower_spice_level():
+    from backend.cart.schemas import CartView
+    from backend.genie.cart_workflows import build_milder_replacement
+    from backend.genie.schemas import ConversationContext
+
+    original = CartView.model_validate(cart(line("D1", "Already Mild Dish", 1)))
+
+    execution, result = build_milder_replacement(
+        original,
+        original.items[0],
+        0,
+        ConversationContext(),
+    )
+
+    assert execution is None
+    assert "lowest" in result.text

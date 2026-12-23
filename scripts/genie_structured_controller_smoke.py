@@ -14,7 +14,7 @@ from backend.genie.controller import run_turn
 from backend.genie.providers.base import ModelReply, ModelToolCall
 from backend.genie.schemas import ConversationContext, TurnRequest, UsageMetrics
 from backend.genie.state import begin_turn, create_conversation, read_events
-from backend.models import GenieConversation, GenieTurn, Order
+from backend.models import Dish, GenieConversation, GenieTurn, Order
 from scripts.mcp_live_smoke import (
     call,
     cleanup_test_users,
@@ -370,6 +370,147 @@ async def verify_controller(base_url):
         assert tools == []
 
         print("PASS: Unauthorized semantic mutation rejected")
+
+        # Verify relative replacement using actual catalogue data.
+        result, _, tools, provider = await submit("clear my cart")
+
+        assert result.kind == "CART", result
+        assert provider is None
+
+        with get_session_factory().begin() as session:
+            conversation_id = create_conversation(session, user_id).id
+
+        original = None
+
+        async with Client(
+            endpoint,
+            auth=BearerAuth(token),
+            mode="auto",
+        ) as client:
+            search = await call(
+                client,
+                "search_restaurants",
+                {
+                    "quantity": 2,
+                    "budget": 600,
+                    "spice_min": 2,
+                    "limit": 20,
+                    "dishes_per_restaurant": 5,
+                },
+            )
+
+            for match in search["restaurants"]:
+                for dish in match["matching_dishes"]:
+                    menu = await call(
+                        client,
+                        "get_menu",
+                        {
+                            "restaurant_id": dish["restaurant_id"],
+                            "filters": {
+                                "quantity": 2,
+                                "budget": 600,
+                                "spice_max": dish["spice_level"] - 1,
+                                "limit": 25,
+                            },
+                        },
+                    )
+
+                    if menu["dishes"] and not any(char in dish["name"] for char in ",;!?"):
+                        original = dish
+                        break
+
+                if original is not None:
+                    break
+
+            assert original is not None, "No eligible replacement fixture"
+
+            await call(
+                client,
+                "add_to_cart",
+                {
+                    "dish_id": original["id"],
+                    "quantity": 2,
+                },
+            )
+
+        print("Original dish:", original["name"])
+        print("Original spice level:", original["spice_level"])
+
+        result, context, tools, provider = await submit(
+            f"swap the {original['name']} for something less spicy"
+        )
+
+        assert result.status == "COMPLETED", result
+        assert result.kind == "CLARIFICATION", result
+        assert context.intent_execution.status == "WAITING_FOR_INPUT"
+        assert context.intent_execution.pending.options
+        assert tools == ["get_menu", "view_cart"], tools
+        assert provider is None
+
+        with get_session_factory().begin() as session:
+            cart = view_cart(session, user_id)
+            assert len(cart.items) == 1
+            assert cart.items[0].dish_id == original["id"]
+            assert cart.items[0].quantity == 2
+
+        print("PASS: Milder alternatives offered without changing cart")
+
+        result, context, tools, provider = await submit("first")
+
+        assert result.status == "COMPLETED", result
+        assert result.kind == "CART", result
+        assert tools == ["view_cart", "get_menu", "update_cart"], tools
+        assert provider is None
+
+        with get_session_factory().begin() as session:
+            cart = view_cart(session, user_id)
+
+            assert len(cart.items) == 1
+
+            replacement = cart.items[0]
+            dish = session.get(Dish, replacement.dish_id)
+
+            assert replacement.dish_id != original["id"]
+            assert replacement.quantity == 2
+            assert replacement.restaurant_id == original["restaurant_id"]
+            assert dish.spice_level < original["spice_level"]
+            assert cart.total_paise <= 60000
+            assert "peanut" not in replacement.allergens
+
+            print("Replacement dish:", replacement.name)
+            print("Replacement spice level:", dish.spice_level)
+
+        print("PASS: Atomic replacement preserves quantity and constraints")
+        print("PASS: Relative replacement consumed zero LLM calls")
+
+        result, context, tools, provider = await submit("make it one, then preview checkout")
+
+        assert result.status == "COMPLETED", result
+        assert result.kind == "CHECKOUT_PREVIEW", result
+        assert tools == [
+            "view_cart",
+            "update_cart",
+            "preview_order",
+        ], tools
+
+        assert provider is None
+
+        with get_session_factory().begin() as session:
+            cart = view_cart(session, user_id)
+
+            assert len(cart.items) == 1
+            assert cart.items[0].quantity == 1
+
+            order_count = session.scalar(
+                select(func.count()).select_from(Order).where(Order.user_id == user_id)
+            )
+
+            assert order_count == 1
+
+        print("PASS: Composite quantity edit and checkout preview")
+        print("PASS: No additional order placed without confirmation")
+        print("PASS: Composite workflow consumed zero LLM calls")
+
         print("PASS: Complete structured controller integration")
 
     finally:

@@ -8,6 +8,7 @@ from backend.auth.schemas import ProfileConstraints
 from backend.cart.service import view_cart
 from backend.db import get_session_factory
 from backend.genie.agent_loop import AgentResult, finish_from_evidence
+from backend.genie.cart_workflows import prepare_relative_swap
 from backend.genie.intent_authority import authorize_semantic_plan
 from backend.genie.intent_resolver import resolve_turn
 from backend.genie.order_workflows import prepare_order_request
@@ -111,6 +112,12 @@ def render_execution(result):
 
         if execution.failure_code == "NO_ELIGIBLE_DISH":
             message = "I couldn't find an eligible dish within your requirements."
+
+        elif execution.failure_code == "NO_ELIGIBLE_REPLACEMENT":
+            message = (
+                "I could not find an eligible replacement meeting your requirements. "
+                "Your existing cart has not been changed."
+            )
 
         elif execution.failure_code == "CART_EMPTY":
             message = "Your cart is empty. Which dish would you like to order?"
@@ -278,7 +285,26 @@ async def run_structured_workflow(
             text="There is no current checkout preview to approve.",
         ), usage
 
-    if resolution.route == "SELECTED_ADD":
+    if resolution.route == "RELATIVE_SWAP":
+        execution, immediate = await asyncio.to_thread(
+            prepare_relative_swap,
+            lease,
+            resolution.target_dish_id,
+            cart.version,
+        )
+
+        if immediate is not None:
+            previous = context.intent_execution
+
+            if previous is not None and previous.status in {
+                "WAITING_FOR_INPUT",
+                "REPLAN_REQUIRED",
+            }:
+                await persist(abandon_plan(previous))
+
+            return immediate, usage
+
+    elif resolution.route == "SELECTED_ADD":
         execution = resolution.execution
 
     elif resolution.route == "PENDING_CHOICE":

@@ -523,3 +523,90 @@ def test_conditional_order_cancellation_not_deterministic():
     order_id = uuid4()
 
     assert resolve(f"cancel order {order_id} only if it is late").route == "SEMANTIC"
+
+
+def test_relative_swap_resolves_unique_cart_name():
+    cart = cart_snapshot("dish-a")
+
+    cart.items[0].name = "Test Paneer Bowl"
+
+    result = resolve(
+        "swap the paneer for something less spicy",
+        cart=cart,
+    )
+
+    assert result.route == "RELATIVE_SWAP"
+    assert result.target_dish_id == "dish-a"
+
+
+def test_relative_swap_is_not_specific_to_paneer():
+    cart = cart_snapshot("dish-a")
+
+    cart.items[0].name = "Mixed Vegetable Rice"
+
+    result = resolve(
+        "replace the vegetable rice with something milder",
+        cart=cart,
+    )
+
+    assert result.route == "RELATIVE_SWAP"
+    assert result.target_dish_id == "dish-a"
+
+
+def test_relative_swap_ambiguous_name_requires_clarification():
+    cart = cart_snapshot("dish-a", "dish-b")
+
+    cart.items[0].name = "Paneer Rice"
+    cart.items[1].name = "Paneer Bowl"
+
+    result = resolve(
+        "swap the paneer for something less spicy",
+        cart=cart,
+    )
+
+    assert result.route == "PLAN"
+    assert result.plan.steps[0].action.kind == "conversation.clarify"
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "do not swap the paneer for something less spicy",
+        "swap the paneer for something less spicy if it is cheaper",
+    ],
+)
+def test_conditional_swap_requires_semantics(message):
+    assert (
+        resolve(
+            message,
+            cart=cart_snapshot("dish-a"),
+        ).route
+        == "SEMANTIC"
+    )
+
+
+def test_quantity_then_preview_is_composite():
+    result = resolve(
+        "make it two, then preview checkout",
+        cart=cart_snapshot("dish-a"),
+    )
+
+    assert result.route == "PLAN"
+    assert result.plan.is_composite
+
+    assert [step.action.kind for step in result.plan.steps] == [
+        "cart.set_quantity",
+        "checkout.preview",
+    ]
+
+    assert result.plan.steps[0].action.quantity == 2
+
+
+def test_ambiguous_quantity_does_not_preview():
+    result = resolve(
+        "make it two then preview checkout",
+        cart=cart_snapshot("dish-a", "dish-b"),
+    )
+
+    assert len(result.plan.steps) == 1
+    assert result.plan.steps[0].action.kind == "conversation.clarify"

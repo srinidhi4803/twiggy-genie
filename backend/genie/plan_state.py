@@ -85,6 +85,7 @@ class IntentExecution(Contract):
     id: UUID = Field(default_factory=uuid4)
     plan: IntentPlan
     require_explicit_selection: bool = False
+    required_cart_version: int | None = Field(default=None, strict=True, ge=0)
 
     status: PlanStatus = "READY"
 

@@ -15,6 +15,7 @@ from backend.genie.intents import (
     CartSetQuantityAction,
     DiscoveryAction,
     IntentConstraints,
+    MenuAction,
 )
 from backend.genie.plan_state import (
     EntityOption,
@@ -37,6 +38,7 @@ class RejectedStep:
 
 
 SUPPORTED_ACTIONS = {
+    "discovery.menu": "get_menu",
     "discovery.search": "search_restaurants",
     "discovery.recommend": "search_restaurants",
     "discovery.guided": "search_restaurants",
@@ -193,6 +195,32 @@ def receipt_for_call(
                 for dish in match.matching_dishes
             )
 
+    elif prepared.tool == "get_menu":
+        menu = MenuResult.model_validate(data)
+
+        entities.append(
+            EntityOption(
+                entity="restaurant",
+                resource_id=menu.restaurant.id,
+                label=menu.restaurant.name,
+            )
+        )
+
+        entities.extend(
+            EntityOption(
+                entity="dish",
+                resource_id=dish.id,
+                restaurant_id=menu.restaurant.id,
+                label=(
+                    f"{dish.name[:75]} - "
+                    f"INR {dish.line_total_paise / 100:.2f} - "
+                    f"Spice level {dish.spice_level}/5 - "
+                    f"{dish.eta_minutes} min"
+                )[:200],
+            )
+            for dish in menu.dishes
+        )
+
     elif prepared.tool in {"view_cart", "add_to_cart", "update_cart"}:
         cart = CartView.model_validate(data)
         cart_version = cart.version
@@ -271,6 +299,9 @@ class CommercePlanDriver:
             ):
                 return "RESTAURANT_RESOLUTION_REQUIRED"
 
+            if isinstance(action, MenuAction) and action.restaurant.source != "id":
+                return "RESTAURANT_RESOLUTION_REQUIRED"
+
             if isinstance(action, CartAddAction) and action.target.source != "step_result":
                 return "DISH_RESOLUTION_REQUIRED"
 
@@ -293,7 +324,7 @@ class CommercePlanDriver:
                     item for item in execution.plan.steps if item.id == action.replacement.from_step
                 )
 
-                if not isinstance(source.action, DiscoveryAction):
+                if not isinstance(source.action, (DiscoveryAction, MenuAction)):
                     return "REPLACEMENT_DISCOVERY_REQUIRED"
 
         return None
@@ -312,6 +343,44 @@ class CommercePlanDriver:
                 step.id,
                 "search_restaurants",
                 filters.model_dump(exclude_none=True),
+            )
+
+        if isinstance(action, MenuAction):
+            requirements = [execution.plan.constraints]
+
+            if action.constraints is not None:
+                requirements.append(action.constraints)
+
+            quantities = [
+                item.action.quantity or 1
+                for item in execution.plan.steps
+                if isinstance(item.action, CartReplaceAction)
+                and item.action.replacement.from_step == step.id
+            ]
+
+            common = combine_cart_constraints(requirements)
+
+            try:
+                filters = SearchFilters(
+                    **common.model_dump(),
+                    max_price=minimum(item.max_price for item in requirements),
+                    spice_min=maximum(item.spice_min for item in requirements),
+                    spice_max=minimum(item.spice_max for item in requirements),
+                    min_rating=maximum(item.min_rating for item in requirements),
+                    quantity=max([1, *quantities]),
+                    sort="rating",
+                    limit=25,
+                )
+            except ValidationError:
+                return RejectedStep("INVALID_SEARCH_CONSTRAINTS")
+
+            return PreparedCall(
+                step.id,
+                "get_menu",
+                {
+                    "restaurant_id": action.restaurant.value,
+                    "filters": filters.model_dump(exclude_none=True),
+                },
             )
 
         if isinstance(action, CartAddAction):
@@ -682,6 +751,7 @@ class CommercePlanDriver:
 
         if (
             not receipt.requires_selection
+            and not execution.require_explicit_selection
             and action.replacement.ordinal is None
             and (
                 len(candidates) == 1
@@ -696,7 +766,7 @@ class CommercePlanDriver:
 
         return PendingInteraction(
             kind="choice",
-            question="Which eligible dish should replace your current item?",
+            question=f"Which eligible dish should replace {target.name}?",
             options=candidates[:3],
             cart_version=cart.version,
             expires_at=datetime.now(UTC) + timedelta(minutes=5),
@@ -712,6 +782,12 @@ class CommercePlanDriver:
             return RejectedStep(observed.error_code or "CART_READ_FAILED")
 
         cart = CartView.model_validate(observed.data)
+
+        if (
+            execution.required_cart_version is not None
+            and cart.version != execution.required_cart_version
+        ):
+            return RejectedStep("STALE_CART_VERSION")
 
         if not cart.items:
             return RejectedStep("CART_EMPTY")
@@ -796,8 +872,29 @@ class CommercePlanDriver:
                     if item.id == action.replacement.from_step
                 )
 
-                if isinstance(source, DiscoveryAction) and source.constraints is not None:
+                if (
+                    isinstance(source, (DiscoveryAction, MenuAction))
+                    and source.constraints is not None
+                ):
                     requirements.append(source.constraints)
+
+                if isinstance(source, MenuAction):
+                    if replacement.restaurant_id != target.restaurant_id:
+                        return RejectedStep("SELECTION_NO_LONGER_ELIGIBLE")
+
+                    expiry = execution.selected_expires_at
+
+                    if expiry is None or datetime.now(UTC) >= expiry:
+                        return RejectedStep("SELECTION_EXPIRED")
+
+                    rejection = await self.revalidate_selected_dish(
+                        replacement,
+                        requirements,
+                        action.quantity or target.quantity,
+                    )
+
+                    if rejection is not None:
+                        return rejection
 
             else:
                 return RejectedStep("UNSUPPORTED_PLAN_ACTION")
