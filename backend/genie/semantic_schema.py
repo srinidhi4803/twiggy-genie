@@ -69,6 +69,22 @@ def build_intent_tool() -> ToolSpec:
             },
             "description": string,
             "question": string,
+            "reason": {
+                "type": "string",
+                "enum": [
+                    "food_choice",
+                    "cuisine",
+                    "quantity",
+                    "budget",
+                    "delivery_time",
+                    "diet",
+                    "allergen_conflict",
+                    "restaurant",
+                    "ambiguous_reference",
+                    "unrepresentable_condition",
+                    "unspecified",
+                ],
+            },
         },
     }
 

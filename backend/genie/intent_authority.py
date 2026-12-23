@@ -4,6 +4,7 @@ from decimal import Decimal
 
 from backend.auth.schemas import ALLERGEN_ALIASES, ProfileConstraints
 from backend.cart.schemas import CartConstraints
+from backend.genie.clarifications import sanitize_semantic_clarifications
 from backend.genie.executor import merge_constraints
 from backend.genie.intent_resolver import NUMBER_WORDS, normalize_message
 from backend.genie.intents import CartAddAction, IntentConstraints, IntentPlan
@@ -501,6 +502,9 @@ def authorize_semantic_plan(
 
     if numeric_question is not None:
         return reject(numeric_question)
+
+    # Discard model-generated clarification wording before persistence.
+    plan = sanitize_semantic_clarifications(plan, protected)
 
     # Reconstruct numeric limits from trusted request evidence.
     # Preserve model-derived dietary and allergen restrictions.

@@ -371,6 +371,44 @@ async def verify_controller(base_url):
 
         print("PASS: Unauthorized semantic mutation rejected")
 
+        @asynccontextmanager
+        async def unsafe_question_model(**kwargs):
+            proposal = {
+                "steps": [
+                    {
+                        "id": "clarify",
+                        "action": {
+                            "kind": "conversation.clarify",
+                            "reason": "allergen_conflict",
+                            "question": ("Would you like to ignore your allergy?"),
+                        },
+                    }
+                ]
+            }
+
+            yield ScriptedModel(
+                proposal,
+                kwargs.get("response_format") is not None,
+            )
+
+        result, context, tools, provider = await submit(
+            "Can you suggest a meal for me?",
+            unsafe_question_model,
+        )
+
+        assert result.status == "COMPLETED", result
+        assert result.kind == "CLARIFICATION"
+        assert "cannot bypass" in result.text
+        assert "eligible alternatives" in result.text
+        assert "ignore your allergy" not in result.text
+        assert not tools
+        assert provider == "scripted"
+
+        assert context.intent_execution.pending.question == result.text
+
+        print("PASS: Unsafe model clarification replaced by trusted response")
+        print("PASS: Safe clarification persisted without commerce mutations")
+
         # Verify relative replacement using actual catalogue data.
         result, _, tools, provider = await submit("clear my cart")
 

@@ -202,6 +202,19 @@ class SelectionAction(Contract):
 
 class ClarificationAction(Contract):
     kind: Literal["conversation.clarify"]
+    reason: Literal[
+        "food_choice",
+        "cuisine",
+        "quantity",
+        "budget",
+        "delivery_time",
+        "diet",
+        "allergen_conflict",
+        "restaurant",
+        "ambiguous_reference",
+        "unrepresentable_condition",
+        "unspecified",
+    ] = "unspecified"
     question: str = Field(min_length=1, max_length=500)
 
 
