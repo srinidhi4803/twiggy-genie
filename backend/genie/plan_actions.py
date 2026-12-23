@@ -451,6 +451,7 @@ class CommercePlanDriver:
 
         elif (
             not receipt.requires_selection
+            and not execution.require_explicit_selection
             and action.target.ordinal is None
             and (
                 len(candidates) == 1

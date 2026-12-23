@@ -3,6 +3,7 @@ import json
 from contextlib import asynccontextmanager
 
 import pytest
+from jsonschema import Draft202012Validator
 
 from backend.genie.intents import IntentPlan
 from backend.genie.providers.base import (
@@ -16,7 +17,11 @@ from backend.genie.semantic_interpreter import (
     SemanticRequest,
     interpret_request,
 )
-from backend.genie.semantic_schema import build_intent_tool
+from backend.genie.semantic_schema import (
+    action_field_guide,
+    build_intent_tool,
+    build_structured_intent_schema,
+)
 
 
 def request():
@@ -337,3 +342,72 @@ def test_structured_json_cannot_authorize_checkout():
 
     assert not result.ok
     assert result.error_code == "INVALID_INTENT_PLAN"
+
+
+def test_structured_schema_enforces_action_fields():
+    schema = build_structured_intent_schema()
+
+    Draft202012Validator.check_schema(schema)
+
+    validator = Draft202012Validator(schema)
+
+    assert validator.is_valid(plan_payload())
+
+    payload = plan_payload()
+    payload["steps"][1]["action"]["selection_hint"] = "choose_best"
+
+    assert not validator.is_valid(payload)
+
+
+@pytest.mark.parametrize(
+    "action",
+    [
+        {"kind": "cart.add", "quantity": 2},
+        {"kind": "cart.clear", "query": "pizza"},
+        {"kind": "checkout.preview", "quantity": 2},
+        {"kind": "conversation.clarify"},
+        {"kind": "checkout.place_order"},
+        {"kind": "discovery.search", "user_id": "untrusted"},
+    ],
+)
+def test_structured_schema_rejects_invalid_action_shapes(action):
+    validator = Draft202012Validator(build_structured_intent_schema())
+
+    payload = {
+        "steps": [
+            {"id": "operation", "action": action},
+        ],
+    }
+
+    assert not validator.is_valid(payload)
+
+
+def test_action_field_guide_is_canonical():
+    guide = action_field_guide()
+
+    cart_line = next(line for line in guide.splitlines() if line.startswith("cart.add:"))
+
+    assert "target" in cart_line
+    assert "quantity" in cart_line
+    assert "selection_hint" not in cart_line
+
+
+def test_ollama_receives_action_specific_schema():
+    payload = plan_payload()
+
+    result, _, recorded = run(
+        ModelReply(text=json.dumps(payload)),
+        structured_json=True,
+    )
+
+    assert result.ok
+
+    schema = recorded["response_format"]["json_schema"]["schema"]
+
+    validator = Draft202012Validator(schema)
+
+    assert validator.is_valid(payload)
+
+    payload["steps"][1]["action"]["selection_hint"] = "choose_best"
+
+    assert not validator.is_valid(payload)

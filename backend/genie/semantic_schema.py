@@ -1,6 +1,7 @@
 from backend.genie.intents import (
     EntityReference,
     IntentConstraints,
+    IntentPlan,
     IntentStep,
 )
 from backend.genie.mcp_client import ToolSpec
@@ -109,3 +110,61 @@ def build_intent_tool() -> ToolSpec:
             },
         },
     )
+
+
+def build_structured_intent_schema() -> dict:
+    """Derive the response grammar from the canonical intent contract."""
+
+    canonical = provider_schema(IntentPlan.model_json_schema())
+
+    def normalize(value):
+        if isinstance(value, list):
+            return [normalize(item) for item in value]
+
+        if not isinstance(value, dict):
+            return value
+
+        result = {}
+
+        for key, item in value.items():
+            if key == "discriminator":
+                continue
+
+            if key == "const":
+                result["enum"] = [item]
+            elif key == "oneOf":
+                result["anyOf"] = normalize(item)
+            else:
+                result[key] = normalize(item)
+
+        return result
+
+    return normalize(canonical)
+
+
+def action_field_guide() -> str:
+    """Describe permitted fields directly from canonical action definitions."""
+
+    schema = IntentStep.model_json_schema()
+    definitions = schema["$defs"]
+    variants = schema["properties"]["action"]["oneOf"]
+    lines = []
+
+    for variant in variants:
+        name = variant["$ref"].rsplit("/", 1)[-1]
+        definition = definitions[name]
+        properties = definition["properties"]
+
+        discriminator = properties["kind"]
+        kinds = discriminator.get("enum") or [discriminator["const"]]
+
+        required = set(definition.get("required", [])) - {"kind"}
+        optional = set(properties) - required - {"kind"}
+
+        lines.append(
+            f"{', '.join(kinds)}: "
+            f"required={', '.join(sorted(required)) or 'none'}; "
+            f"optional={', '.join(sorted(optional)) or 'none'}"
+        )
+
+    return "\n".join(lines)

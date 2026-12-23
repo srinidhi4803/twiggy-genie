@@ -2,10 +2,13 @@ import asyncio
 import json
 from datetime import timedelta
 
+from sqlalchemy import select
+
 from backend.auth.schemas import ProfileConstraints
 from backend.cart.service import view_cart
 from backend.db import get_session_factory
 from backend.genie.agent_loop import AgentResult, finish_from_evidence
+from backend.genie.intent_authority import authorize_semantic_plan
 from backend.genie.intent_resolver import resolve_turn
 from backend.genie.plan_actions import CommercePlanDriver
 from backend.genie.plan_graph import run_plan
@@ -13,6 +16,7 @@ from backend.genie.plan_state import (
     IntentExecution,
     PendingInteraction,
     StepReceipt,
+    abandon_plan,
     complete_step,
     offer_interaction,
     resolve_choice,
@@ -27,19 +31,7 @@ from backend.genie.responses import (
 from backend.genie.schemas import ConversationContext, TurnRequest
 from backend.genie.semantic_interpreter import SemanticRequest, interpret_request
 from backend.genie.state import database_now, fenced_turn, renew_lease
-
-# Semantic discovery is enabled first. Proposed model mutations
-# need an independent authorization boundary before activation.
-SEMANTIC_ACTIONS = {
-    "discovery.search",
-    "discovery.recommend",
-    "discovery.guided",
-    "cart.view",
-    "conversation.clarify",
-    "conversation.help",
-    "conversation.out_of_scope",
-    "preferences.view",
-}
+from backend.models import Allergen
 
 
 def read_snapshot(lease):
@@ -60,7 +52,9 @@ def read_snapshot(lease):
 
         renew_lease(session, lease)
 
-        return request, context, cart, now
+        allergens = session.scalars(select(Allergen.code)).all()
+
+        return request, context, cart, now, allergens
 
 
 def persist_progress(lease, execution):
@@ -228,7 +222,7 @@ async def run_structured_workflow(
     user_prompt,
     model_factory,
 ):
-    request, context, cart, now = await asyncio.to_thread(read_snapshot, lease)
+    request, context, cart, now, allergens = await asyncio.to_thread(read_snapshot, lease)
 
     prompt_data = json.loads(user_prompt)
     raw_profile = prompt_data["profile"]
@@ -253,6 +247,7 @@ async def run_structured_workflow(
     usage = None
     plan = resolution.plan
     execution = None
+    authorization = None
 
     if resolution.route == "BLOCKED":
         if resolution.reason == "prior_execution_unresolved":
@@ -303,6 +298,10 @@ async def run_structured_workflow(
         if previous is not None and previous.selected_option is not None:
             options = [previous.selected_option]
 
+        if previous is not None and previous.status in {"WAITING_FOR_INPUT", "REPLAN_REQUIRED"}:
+            # A new request supersedes older unresolved choices.
+            await persist(abandon_plan(previous))
+
         interpretation = await interpret_request(
             SemanticRequest(
                 message=prompt_data["current_request"],
@@ -336,18 +335,29 @@ async def run_structured_workflow(
 
         plan = interpretation.plan
 
-        if any(step.action.kind not in SEMANTIC_ACTIONS for step in plan.steps):
+        authorization = authorize_semantic_plan(
+            request.message,
+            plan,
+            profile,
+            context.constraints,
+            allergens,
+        )
+
+        if not authorization.ok:
             return AgentResult(
                 kind="CLARIFICATION",
-                text=(
-                    "I understood a request to change your order. "
-                    "Semantic cart changes are not enabled in this development workflow yet. "
-                    "You can use the cart controls or an explicit cart command."
-                ),
+                text=authorization.question,
             ), usage
 
+        plan = authorization.plan
+
     if execution is None:
-        execution = IntentExecution(plan=plan)
+        execution = IntentExecution(
+            plan=plan,
+            require_explicit_selection=(
+                authorization is not None and not authorization.delegated_selection
+            ),
+        )
 
         immediate = local_result(plan, profile)
 
@@ -377,7 +387,9 @@ async def run_structured_workflow(
         execution,
         CommercePlanDriver(
             executor,
-            allow_delegated_selection=False,
+            allow_delegated_selection=(
+                authorization is not None and authorization.delegated_selection
+            ),
         ),
         persist,
     )

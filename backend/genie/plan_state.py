@@ -83,6 +83,7 @@ class ClarificationReply(Contract):
 class IntentExecution(Contract):
     id: UUID = Field(default_factory=uuid4)
     plan: IntentPlan
+    require_explicit_selection: bool = False
 
     status: PlanStatus = "READY"
 

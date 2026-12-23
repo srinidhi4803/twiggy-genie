@@ -341,3 +341,43 @@ def test_broad_search_has_no_named_restaurant_status(client, catalogue):
     assert response.status_code == 200
     assert response.json()["requested_restaurant_status"] is None
     assert response.json()["matching_dish_count"] > 0
+
+
+@pytest.mark.parametrize(
+    "cuisine",
+    [
+        "North Indian",
+        "north_indian",
+        "NORTH-INDIAN",
+        "  north   indian  ",
+    ],
+)
+def test_cuisine_separator_normalization(client, catalogue, cuisine):
+    city, _, ids = catalogue
+
+    response = client.post(
+        "/api/catalogue/search",
+        headers=signup(client, city),
+        json={"cuisine": cuisine},
+    )
+
+    assert response.status_code == 200
+
+    returned = {dish["id"] for dish in flatten(response.json())}
+
+    assert ids["safe"] in returned
+    assert ids["nut"] not in returned
+    assert ids["meat"] not in returned
+
+
+def test_unknown_cuisine_does_not_match(client, catalogue):
+    city, _, _ = catalogue
+
+    response = client.post(
+        "/api/catalogue/search",
+        headers=signup(client, city),
+        json={"cuisine": "Unavailable Cuisine"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["matching_dish_count"] == 0

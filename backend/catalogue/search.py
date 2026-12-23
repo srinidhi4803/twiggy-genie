@@ -160,7 +160,22 @@ def eligible_candidates(
         statement = statement.where(func.lower(Restaurant.name) == filters.restaurant_name.lower())
 
     if filters.cuisine:
-        statement = statement.where(func.lower(Restaurant.cuisine) == filters.cuisine.lower())
+        normalized_cuisine = re.sub(
+            r"[\s_-]+",
+            " ",
+            filters.cuisine.lower(),
+        ).strip()
+
+        catalogue_cuisine = func.btrim(
+            func.regexp_replace(
+                func.lower(Restaurant.cuisine),
+                r"[\s_-]+",
+                " ",
+                "g",
+            )
+        )
+
+        statement = statement.where(catalogue_cuisine == normalized_cuisine)
 
     if filters.max_price is not None:
         statement = statement.where(Dish.price_paise <= filters.max_price * 100)

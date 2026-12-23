@@ -14,7 +14,11 @@ from backend.genie.plan_state import EntityOption
 from backend.genie.providers.base import ModelError
 from backend.genie.providers.factory import open_model_session
 from backend.genie.schemas import UsageMetrics
-from backend.genie.semantic_schema import build_intent_tool
+from backend.genie.semantic_schema import (
+    action_field_guide,
+    build_intent_tool,
+    build_structured_intent_schema,
+)
 
 
 class SemanticCartItem(Contract):
@@ -90,6 +94,12 @@ Rules:
   matching depends_on entries.
 - An ordinal is one-based and must refer to a specific offered option.
 - Use search, recommend, menu or guided discovery for finding food.
+- Omit the search query for broad requests without a specific dish name.
+- Put an explicitly named cuisine in the cuisine field, not a generic
+  query such as food, lunch, meal or dish.
+- For an order preparation request, use a discovery step followed by
+  cart.add referencing that discovery result and checkout.preview.
+- Do not invent additional cart operations.
 - Use guided discovery for broad requests without a clear food choice.
 - Prefer nearby and well-rated eligible options for guided discovery.
 - Do not add items for a recommendation-only request.
@@ -114,6 +124,21 @@ Rules:
 
 Use concise action plans and omit irrelevant fields.
 """.strip()
+
+
+SYSTEM_PROMPT += (
+    "\n\nFollow the action-specific contract below. "
+    "Fields belonging to one action must not be attached to another."
+    "\n"
+    + action_field_guide()
+    + "\nSelection hints belong to discovery actions, not cart actions."
+    + "\nUse natural-language cuisine names rather than invented codes."
+    + "\nDo not invent minimum ratings, spice limits or other restrictions."
+    + "\nRanking preferences are not hard eligibility thresholds."
+    + "\nTreat a monetary cap as total budget unless explicitly per-item."
+    + "\nUse guided discovery when the customer needs to choose."
+    + "\nUse search or recommend when the customer explicitly delegates selection."
+)
 
 
 PROMPT = ChatPromptTemplate.from_messages(
@@ -205,7 +230,7 @@ def build_interpreter_chain(
                 "type": "json_schema",
                 "json_schema": {
                     "name": "intent_plan",
-                    "schema": specification.input_schema,
+                    "schema": build_structured_intent_schema(),
                 },
             }
 
