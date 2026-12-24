@@ -103,9 +103,21 @@ def render_execution(result):
                 cart_summary(cart_updates[-1].outcome.data),
             )
 
+        recommendation = pending.kind == "choice" and "?" not in pending.question
+
+        payload = None
+
+        if get_settings().genie_goal_compiler:
+            payload = {
+                "recommendation_ids": [
+                    option.resource_id for option in pending.options if option.entity == "dish"
+                ],
+            }
+
         return AgentResult(
-            kind="CLARIFICATION",
+            kind="RECOMMENDATION" if recommendation else "CLARIFICATION",
             text="\n\n".join(lines),
+            payload=payload,
         )
 
     notices = [receipt.notice for receipt in execution.receipts if receipt.notice]
@@ -472,6 +484,7 @@ async def run_structured_workflow(
         execution,
         CommercePlanDriver(
             executor,
+            recommendation_policy=get_settings().genie_goal_compiler,
             allow_delegated_selection=(
                 authorization is not None and authorization.delegated_selection
             ),

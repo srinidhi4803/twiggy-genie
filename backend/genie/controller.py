@@ -235,6 +235,7 @@ def persist_result(lease, result, usage=None):
             assistant_message=result.text,
             status=status,
             usage=usage,
+            recommendation_ids=(result.payload or {}).get("recommendation_ids"),
         )
 
         return TurnExecution(

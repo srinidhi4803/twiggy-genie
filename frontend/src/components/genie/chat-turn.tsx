@@ -119,13 +119,21 @@ export function ChatTurn({
     search?.payload.result,
   );
 
-  const dishes = recommendations.success
+  const candidateDishes = recommendations.success
     ? recommendations.data.restaurants.flatMap(
         (match) => match.matching_dishes.map(
           (dish) => ({ dish, restaurant: match.restaurant }),
         ),
-      ).slice(0, 3)
+      )
     : [];
+
+  const recommendationIds = assistantEvent?.payload.recommendation_ids;
+
+  const dishes = Array.isArray(recommendationIds)
+    ? recommendationIds.flatMap((id) =>
+        candidateDishes.filter((candidate) => candidate.dish.id === id),
+      )
+    : candidateDishes.slice(0, 3);
 
   return (
     <article className="chat-turn">

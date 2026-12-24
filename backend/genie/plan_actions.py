@@ -23,6 +23,11 @@ from backend.genie.plan_state import (
     PendingInteraction,
     StepReceipt,
 )
+from backend.genie.recommendations import (
+    alternative_search,
+    rank_recommendations,
+    recommendation_pool,
+)
 
 
 @dataclass(frozen=True)
@@ -160,11 +165,19 @@ def receipt_for_call(
     *,
     notice: str | None = None,
     requires_selection: bool = False,
+    recommendation_policy: bool = False,
 ) -> StepReceipt:
     entities = []
     cart_version = None
 
-    if prepared.tool == "search_restaurants":
+    if prepared.tool == "search_restaurants" and recommendation_policy and requires_selection:
+        result = SearchResult.model_validate(data)
+        entities = rank_recommendations(
+            result,
+            prepared.arguments.get("sort", "relevance"),
+        )
+
+    elif prepared.tool == "search_restaurants":
         result = SearchResult.model_validate(data)
 
         for match in result.restaurants:
@@ -270,11 +283,31 @@ class CommercePlanDriver:
         executor,
         *,
         allow_delegated_selection=False,
+        recommendation_policy=False,
     ):
         self.executor = executor
+        self.recommendation_policy = recommendation_policy
 
         # Trusted caller decision, not an LLM-generated permission.
         self.allow_delegated_selection = allow_delegated_selection
+
+    def needs_recommendations(self, execution):
+        if not self.recommendation_policy:
+            return False
+
+        step = execution.current_step
+
+        if not isinstance(step.action, DiscoveryAction):
+            return False
+
+        return (
+            step.action.kind == "discovery.guided"
+            or execution.cursor == len(execution.plan.steps) - 1
+            or (
+                execution.require_explicit_selection
+                and bool(dependent_additions(execution, step.id))
+            )
+        )
 
     def validate_support(self, execution):
         for step in execution.plan.steps[execution.cursor :]:
@@ -339,10 +372,15 @@ class CommercePlanDriver:
             except (ValidationError, ValueError):
                 return RejectedStep("INVALID_SEARCH_CONSTRAINTS")
 
+            arguments = filters.model_dump(exclude_none=True)
+
+            if self.needs_recommendations(execution):
+                arguments = recommendation_pool(arguments)
+
             return PreparedCall(
                 step.id,
                 "search_restaurants",
-                filters.model_dump(exclude_none=True),
+                arguments,
             )
 
         if isinstance(action, MenuAction):
@@ -409,6 +447,27 @@ class CommercePlanDriver:
 
         result = SearchResult.model_validate(outcome.data)
 
+        if self.recommendation_policy:
+            arguments, notice = alternative_search(prepared.arguments, result)
+
+            if arguments is None:
+                return outcome, notice
+
+            alternative = await self.executor.execute(
+                "search_restaurants",
+                arguments,
+            )
+
+            if not alternative.ok:
+                return outcome, notice + " I could not retrieve alternatives."
+
+            matches = SearchResult.model_validate(alternative.data)
+
+            if not matches.restaurants:
+                return alternative, notice + " No eligible alternatives were found."
+
+            return alternative, notice
+
         notices = {
             "not_found": ("That restaurant is not available in your delivery city."),
             "closed": "That restaurant is currently closed.",
@@ -454,7 +513,11 @@ class CommercePlanDriver:
         if not receipt.requires_selection:
             return None
 
-        options = [entity for entity in receipt.entities if entity.entity == "dish"][:3]
+        maximum_options = 2 if self.recommendation_policy else 3
+
+        options = [entity for entity in receipt.entities if entity.entity == "dish"][
+            :maximum_options
+        ]
 
         remaining = execution.plan.steps[execution.cursor + 1 :]
         following = remaining[0].action if remaining else None
@@ -465,7 +528,7 @@ class CommercePlanDriver:
             and following.target.from_step == receipt.step_id
         )
 
-        if not options and (not remaining or resumes_addition):
+        if not self.recommendation_policy and not options and (not remaining or resumes_addition):
             return None
 
         result = await self.executor.execute("view_cart", {})
@@ -479,7 +542,11 @@ class CommercePlanDriver:
             return PendingInteraction(
                 kind="clarification",
                 resume_plan=False,
-                question="No eligible dishes were found. What else would you like?",
+                question=(
+                    receipt.notice + " What would you prefer instead?"
+                    if self.recommendation_policy and receipt.notice
+                    else "No eligible dishes were found. What else would you like?"
+                ),
                 cart_version=cart.version,
                 expires_at=datetime.now(UTC) + timedelta(minutes=5),
             )
@@ -488,6 +555,16 @@ class CommercePlanDriver:
 
         if receipt.notice:
             question = receipt.notice + " Which alternative would you like?"
+
+        elif self.recommendation_policy:
+            if execution.current_step.action.kind == "discovery.guided":
+                question = (
+                    "Here are some highly rated nearby options. "
+                    "What kind of food are you in the mood for?"
+                )
+
+            elif not remaining:
+                question = "Here are the best matching nearby options."
 
         return PendingInteraction(
             kind="choice",

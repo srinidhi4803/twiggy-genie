@@ -117,11 +117,16 @@ def build_plan_graph(driver, persist):
                 prepared,
                 outcome.data,
                 notice=notice,
+                recommendation_policy=getattr(driver, "recommendation_policy", False),
                 requires_selection=(
                     prepared.tool == "search_restaurants"
                     and (
                         notice is not None
                         or execution.current_step.action.kind == "discovery.guided"
+                        or (
+                            getattr(driver, "recommendation_policy", False)
+                            and driver.needs_recommendations(execution)
+                        )
                     )
                 ),
             )

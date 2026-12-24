@@ -513,6 +513,7 @@ def finish_turn(
     assistant_message: str | None,
     status: Literal["COMPLETED", "FAILED"] = "COMPLETED",
     usage: UsageMetrics | None = None,
+    recommendation_ids: list[str] | None = None,
 ):
     conversation, turn = fenced_turn(session, lease)
 
@@ -541,7 +542,14 @@ def finish_turn(
             session,
             turn,
             "assistant_message",
-            {"text": assistant_message},
+            {
+                "text": assistant_message,
+                **(
+                    {"recommendation_ids": recommendation_ids}
+                    if recommendation_ids is not None
+                    else {}
+                ),
+            },
         )
 
     append_locked_event(
