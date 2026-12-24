@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 
 from groq import APIConnectionError as GroqConnectionError
 from groq import APIStatusError as GroqStatusError
@@ -116,6 +117,22 @@ class ChatCompletionsModelSession:
 
         except (GroqStatusError, OpenAIStatusError) as exc:
             self.usage_complete = False
+
+            body = exc.body if isinstance(exc.body, dict) else {}
+            details = body.get("error", body)
+            if not isinstance(details, dict):
+                details = {}
+
+            logging.getLogger(__name__).warning(
+                "Provider failure: provider=%s model=%s status=%s "
+                "code=%s type=%s failed_generation=%s",
+                self.provider,
+                self.model,
+                exc.status_code,
+                details.get("code"),
+                details.get("type"),
+                bool(details.get("failed_generation")),
+            )
             if exc.status_code == 429:
                 code = "MODEL_RATE_LIMIT"
             elif exc.status_code >= 500:
