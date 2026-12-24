@@ -15,6 +15,7 @@ from backend.cart.schemas import (
     UpdateCartRequest,
 )
 from backend.catalogue import search as catalogue_service
+from backend.catalogue.categories import MealType
 from backend.catalogue.schemas import MenuResult, SearchFilters, SearchResult
 from backend.mcp.execution import execute_tool
 from backend.orders import checkout, lifecycle
@@ -83,6 +84,7 @@ def register_commerce_tools(server: MCPServer):
         restaurant_id: Identifier | None = None,
         restaurant_name: Annotated[str, Field(min_length=1, max_length=160)] | None = None,
         cuisine: Annotated[str, Field(min_length=1, max_length=100)] | None = None,
+        meal_type: MealType | None = None,
         diet: Diet | None = None,
         allergens: Allergens | None = None,
         budget: Money | None = None,
@@ -100,6 +102,7 @@ def register_commerce_tools(server: MCPServer):
         """Find eligible restaurants and dishes in the user's delivery city.
 
         Query matches dish, restaurant or cuisine names.
+        Meal type filters dishes by their catalogue category.
         Restaurant name is an exact case-insensitive filter in the delivery city.
         Requested restaurant status distinguishes missing, closed and ineligible results.
         Nearest sorting uses geographic distance, not delivery ETA.

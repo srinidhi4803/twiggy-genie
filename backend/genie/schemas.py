@@ -86,12 +86,20 @@ class PendingBudgetQuote(BaseModel):
     expires_at: AwareDatetime
 
 
+class PendingCartChange(BaseModel):
+    approval_token: str = Field(repr=False, max_length=8192)
+    source_turn_id: UUID
+    allow_up_to_2000: bool
+    preview_after: bool = False
+
+
 class ConversationContext(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     constraints: CartConstraints | None = None
     intent_execution: IntentExecution | None = None
     pending_budget_quote: PendingBudgetQuote | None = None
+    pending_cart_change: PendingCartChange | None = None
 
     last_search: SearchFilters | None = None
 

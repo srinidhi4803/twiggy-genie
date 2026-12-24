@@ -38,6 +38,10 @@ def build_intent_tool() -> ToolSpec:
             },
             "query": string,
             "cuisine": string,
+            "meal_type": {
+                "type": "string",
+                "enum": ["breakfast", "lunch", "dinner", "snack", "dessert"],
+            },
             "restaurant": reference,
             "target": reference,
             "replacement": reference,

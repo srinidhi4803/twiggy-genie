@@ -1,3 +1,4 @@
+from backend.catalogue.categories import meal_type_from_query
 from backend.genie.plan_state import EntityOption
 
 RECOMMENDATION_LIMIT = 2
@@ -84,6 +85,12 @@ def alternative_search(arguments, result):
     """Broaden food discovery, never mandatory customer constraints."""
 
     alternative = dict(arguments)
+
+    query_category = meal_type_from_query(alternative.get("query"))
+
+    if query_category is not None and alternative.get("meal_type") in {None, query_category}:
+        alternative["meal_type"] = query_category
+        alternative.pop("query")
 
     status = result.requested_restaurant_status
 

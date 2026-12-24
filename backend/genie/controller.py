@@ -8,7 +8,10 @@ from backend.genie.agent_loop import AgentResult, run_model_loop
 from backend.genie.consent import (
     APPROVAL_PHRASES,
     DECLINE_PHRASES,
+    ConsentDecision,
+    active_checkout,
     apply_user_consent,
+    close_checkout,
     normalized_message,
 )
 from backend.genie.dispatch import execute_authorized_checkout
@@ -29,6 +32,7 @@ from backend.genie.state import (
     GenieError,
     TurnLease,
     append_locked_event,
+    database_now,
     fenced_turn,
     finish_turn,
     read_turns,
@@ -66,7 +70,28 @@ def prepare_turn(lease):
 
         decline = turn.action == "DECLINE_CHECKOUT" or message in DECLINE_PHRASES
 
-        consent = apply_user_consent(session, lease)
+        if context.pending_cart_change is not None and turn.action == "MESSAGE":
+            record = active_checkout(session, lease.user_id)
+
+            if record is not None and record.conversation_id == conversation.id:
+                if record.status in {"AUTHORIZED", "SUBMITTING", "UNKNOWN"}:
+                    raise GenieError(
+                        "CHECKOUT_RECOVERY_REQUIRED",
+                        "Previous checkout must be resolved first",
+                    )
+
+                close_checkout(record, "INVALIDATED", database_now(session))
+
+            consent = ConsentDecision(status="NONE")
+
+        else:
+            if context.pending_cart_change is not None:
+                context.pending_cart_change = None
+                context.pending_clarification = None
+                conversation.context_state = context.model_dump(mode="json")
+                conversation.context_version += 1
+
+            consent = apply_user_consent(session, lease)
 
         profile = session.get(UserProfile, lease.user_id)
 
@@ -106,6 +131,7 @@ def prepare_turn(lease):
             )
 
         context_data = context.model_dump(mode="json")
+        context_data.pop("pending_cart_change", None)
         context_data["last_candidate_ids"] = context_data["last_candidate_ids"][:15]
 
         request = {

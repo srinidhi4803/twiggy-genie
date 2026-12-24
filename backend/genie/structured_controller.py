@@ -21,6 +21,10 @@ from backend.genie.budget_workflows import (
     requested_order_budget,
 )
 from backend.genie.cart_workflows import prepare_relative_swap
+from backend.genie.chat_cart_changes import (
+    prepare_chat_cart_change,
+    resolve_chat_cart_change,
+)
 from backend.genie.intent_authority import authorize_semantic_plan
 from backend.genie.intent_compiler import compile_customer_intent
 from backend.genie.intent_resolver import resolve_turn
@@ -280,6 +284,38 @@ async def run_structured_workflow(
 
     async def persist(execution):
         await asyncio.to_thread(persist_progress, lease, execution)
+
+    if get_settings().genie_goal_compiler and context.pending_cart_change is not None:
+        immediate, preview_after = await asyncio.to_thread(
+            resolve_chat_cart_change,
+            lease,
+        )
+
+        if immediate is not None:
+            if not preview_after:
+                return immediate, None
+
+            outcome = await executor.execute("preview_order", {})
+
+            if outcome.outcome_unknown:
+                return AgentResult(
+                    kind="RECOVERY_REQUIRED",
+                    text="The checkout preview requires verification.",
+                ), None
+
+            if outcome.ok:
+                return AgentResult(
+                    kind="CHECKOUT_PREVIEW",
+                    text=preview_summary(outcome.data),
+                    payload=outcome.data,
+                ), None
+
+            return immediate, None
+
+        request, context, cart, now, allergens = await asyncio.to_thread(
+            read_snapshot,
+            lease,
+        )
 
     if get_settings().genie_goal_compiler and context.pending_budget_quote is not None:
         resumed, message = await asyncio.to_thread(
@@ -546,9 +582,32 @@ async def run_structured_workflow(
 
             return immediate, usage
 
+    if get_settings().genie_goal_compiler and resolution.route == "PLAN" and plan is not None:
+        immediate = await asyncio.to_thread(
+            prepare_chat_cart_change,
+            lease,
+            plan,
+            cart,
+        )
+
+        if immediate is not None:
+            return immediate, usage
+
     if execution is None:
         execution = IntentExecution(
             plan=plan,
+            required_cart_version=(
+                cart.version
+                if resolution.route == "PLAN"
+                and plan.steps[0].action.kind
+                in {
+                    "cart.clear",
+                    "cart.remove",
+                    "cart.set_quantity",
+                    "cart.adjust_quantity",
+                }
+                else None
+            ),
             require_explicit_selection=(
                 authorization is not None and not authorization.delegated_selection
             ),

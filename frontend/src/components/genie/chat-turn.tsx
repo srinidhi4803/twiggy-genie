@@ -18,6 +18,7 @@ const toolLabels: Record<string, string> = {
   view_cart: "Read your cart",
   add_to_cart: "Add an item to the cart",
   update_cart: "Update your cart",
+  approve_cart_change: "Apply approved cart change",
   preview_order: "Prepare checkout preview",
   place_order: "Place confirmed order",
   track_order: "Track order",

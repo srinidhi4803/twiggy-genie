@@ -500,6 +500,157 @@ def resolve_quantity_preview(message, cart):
     )
 
 
+def cart_name_tokens(value):
+    return [
+        word.removesuffix("s") if len(word) > 3 and not word.endswith("ss") else word
+        for word in re.findall(r"\w+", value.casefold())
+    ]
+
+
+def matching_cart_items(cart, name):
+    wanted = cart_name_tokens(name)
+
+    if not wanted:
+        return []
+
+    matches = []
+
+    for item in cart.items:
+        actual = cart_name_tokens(item.name)
+        size = len(wanted)
+
+        if any(actual[index : index + size] == wanted for index in range(len(actual) - size + 1)):
+            matches.append(item)
+
+    return matches
+
+
+def resolve_cart_commands(message, cart):
+    if cart is None:
+        return None
+
+    value = re.sub(r" to (?:my |the )?cart$", "", message)
+    value = re.sub(r" from (?:my |the )?cart$", "", value)
+
+    add = re.fullmatch(
+        r"(?:please )?add (?:another )?"
+        r"(?P<amount>[a-z]+|\d{1,3})"
+        r"(?: more)?(?: (?:of )?(?P<target>[\w ()-]+))?",
+        value,
+    )
+
+    if add is not None:
+        quantity = parse_number(add.group("amount"))
+
+        if quantity is None:
+            return None
+
+        if not 1 <= quantity <= 100:
+            return clarification(
+                "Please specify a quantity between 1 and 100.",
+                "invalid_quantity",
+            )
+
+        target = add.group("target")
+
+        if target in {None, "it", "that", "this", "portions", "items", "more"}:
+            matches = list(cart.items)
+        else:
+            matches = matching_cart_items(cart, target)
+
+            if not matches:
+                return None
+
+        if len(matches) != 1:
+            return clarification(
+                "Which dish would you like me to add more of?",
+                "ambiguous_cart_reference",
+            )
+
+        return single_action(
+            "cart.adjust_quantity",
+            reason="contextual_addition",
+            target={"source": "id", "value": matches[0].dish_id},
+            delta=quantity,
+        )
+
+    remove = re.fullmatch(
+        r"(?:please )?(?:delete|remove) (?P<target>[\w ()-]+)",
+        value,
+    )
+
+    if remove is None:
+        return None
+
+    target = remove.group("target")
+
+    if target in {
+        "everything",
+        "all",
+        "all items",
+        "all dishes",
+        "all the items",
+        "all the dishes",
+        "cart",
+        "my cart",
+    }:
+        return single_action("cart.clear")
+
+    if target in {"items", "dishes", "some items"}:
+        return clarification(
+            "Which items should I remove, or would you like to clear the cart?",
+            "ambiguous_cart_reference",
+        )
+
+    target = re.sub(r"^(?:all |the |my )+", "", target)
+
+    if target in {"it", "this", "that", "item", "dish"}:
+        matches = list(cart.items)
+
+        if len(matches) != 1:
+            return clarification(
+                "Which item should I remove?",
+                "ambiguous_cart_reference",
+            )
+    else:
+        matches = matching_cart_items(cart, target)
+
+    if not matches:
+        return clarification(
+            "I couldn't find that item in your cart. Which dish should I remove?",
+            "missing_cart_reference",
+        )
+
+    if len(matches) > 12:
+        return clarification(
+            "Several items match. Could you specify which dishes to remove?",
+            "ambiguous_cart_reference",
+        )
+
+    steps = []
+
+    for index, item in enumerate(matches):
+        steps.append(
+            {
+                "id": f"remove_{index}",
+                "depends_on": [f"remove_{index - 1}"] if index else [],
+                "action": {
+                    "kind": "cart.remove",
+                    "target": {
+                        "source": "id",
+                        "value": item.dish_id,
+                    },
+                },
+            }
+        )
+
+    return IntentResolution(
+        route="PLAN",
+        reason="named_cart_removal",
+        plan=IntentPlan.model_validate({"steps": steps}),
+    )
+
+
 def resolve_turn(
     request: TurnRequest,
     context: ConversationContext,
@@ -595,6 +746,11 @@ def resolve_turn(
             "SEMANTIC",
             "pending_interaction_requires_interpretation",
         )
+
+    cart_command = resolve_cart_commands(message, cart)
+
+    if cart_command is not None:
+        return cart_command
 
     quantity = resolve_quantity(message, cart)
 

@@ -3,6 +3,7 @@ from typing import Annotated, Literal, Self
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from backend.cart.schemas import CartConstraints
+from backend.catalogue.categories import MealType
 
 StepId = Annotated[
     str,
@@ -103,6 +104,7 @@ class DiscoveryAction(Contract):
 
     query: str | None = Field(default=None, min_length=1, max_length=120)
     cuisine: str | None = Field(default=None, min_length=1, max_length=100)
+    meal_type: MealType | None = None
     restaurant: RestaurantReference | None = None
     quantity: Quantity = 1
 

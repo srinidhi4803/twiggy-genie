@@ -5,6 +5,10 @@ from uuid import UUID
 from sqlalchemy import exists, func, select
 from sqlalchemy.orm import Session, selectinload
 
+from backend.catalogue.categories import (
+    dish_matches_meal_type,
+    meal_type_from_query,
+)
 from backend.catalogue.schemas import (
     DishView,
     MenuResult,
@@ -196,8 +200,14 @@ def eligible_candidates(
         statement = statement.where(Dish.spice_level <= filters.spice_max)
 
     candidates = []
+    query_category = meal_type_from_query(filters.query)
 
     for dish, restaurant in session.execute(statement):
+        if filters.meal_type and not dish_matches_meal_type(dish.name, filters.meal_type):
+            continue
+
+        if query_category and not dish_matches_meal_type(dish.name, query_category):
+            continue
         allergens = sorted(item.code for item in dish.allergens)
 
         eta = delivery_eta_minutes(
@@ -227,7 +237,11 @@ def eligible_candidates(
         except PolicyViolation:
             continue
 
-        relevance = relevance_score(filters.query, dish, restaurant)
+        relevance = relevance_score(
+            None if query_category else filters.query,
+            dish,
+            restaurant,
+        )
 
         if relevance is None:
             continue

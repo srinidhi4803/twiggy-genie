@@ -145,6 +145,7 @@ def compile_discovery(execution: IntentExecution) -> SearchFilters:
     return SearchFilters(
         query=action.query,
         cuisine=action.cuisine,
+        meal_type=action.meal_type,
         restaurant_id=restaurant_id,
         restaurant_name=restaurant_name,
         **common.model_dump(),
@@ -874,11 +875,18 @@ class CommercePlanDriver:
 
         cart = CartView.model_validate(observed.data)
 
-        if (
-            execution.required_cart_version is not None
-            and cart.version != execution.required_cart_version
-        ):
-            return RejectedStep("STALE_CART_VERSION")
+        if execution.required_cart_version is not None:
+            expected_version = next(
+                (
+                    receipt.cart_version
+                    for receipt in reversed(execution.receipts)
+                    if receipt.cart_version is not None
+                ),
+                execution.required_cart_version,
+            )
+
+            if cart.version != expected_version:
+                return RejectedStep("STALE_CART_VERSION")
 
         if not cart.items:
             return RejectedStep("CART_EMPTY")

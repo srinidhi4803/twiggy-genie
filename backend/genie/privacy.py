@@ -14,6 +14,7 @@ SENSITIVE_KEYS = {
     "clientsecret",
     "secretkey",
     "confirmationid",
+    "approvaltoken",
     "confirmationciphertext",
     "confirmationdigest",
     "tokendigest",

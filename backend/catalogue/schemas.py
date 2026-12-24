@@ -4,6 +4,7 @@ from typing import Literal, Self
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from backend.auth.schemas import AllergenCode, Diet, ProfileConstraints
+from backend.catalogue.categories import MealType
 
 
 class SearchFilters(BaseModel):
@@ -14,6 +15,7 @@ class SearchFilters(BaseModel):
     restaurant_name: str | None = Field(default=None, min_length=1, max_length=160)
     cuisine: str | None = Field(default=None, min_length=1, max_length=100)
 
+    meal_type: MealType | None = None
     diet: Diet | None = None
     allergens: list[AllergenCode] = Field(default_factory=list, max_length=32)
 

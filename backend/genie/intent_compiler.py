@@ -1,6 +1,10 @@
 import re
 from dataclasses import replace
 
+from backend.catalogue.categories import (
+    MEAL_TYPE_PATTERN,
+    meal_type_from_query,
+)
 from backend.genie.intent_authority import (
     COMMANDS,
     CONDITIONAL,
@@ -208,8 +212,46 @@ def compile_customer_intent(
     cuisine = food.cuisine if food else None
     restaurant = food.restaurant_name if food else None
 
-    if not all(grounded(item, value) for item in (query, cuisine, restaurant)):
+    category_text = value
+
+    # Restaurant names are not meal-category requests.
+    if restaurant:
+        category_text = re.sub(
+            rf"(?<!\w){re.escape(restaurant.casefold())}(?!\w)",
+            " ",
+            category_text,
+        )
+
+    matches = list(MEAL_TYPE_PATTERN.finditer(category_text))
+
+    categories = {meal_type_from_query(match.group()) for match in matches}
+
+    query_category = meal_type_from_query(query)
+
+    if not all(grounded(item, value) for item in (cuisine, restaurant)) or (
+        not grounded(query, value) and (query_category is None or query_category not in categories)
+    ):
         return reject("Which dish, cuisine or restaurant did you mean?")
+
+    if len(categories) > 1:
+        return reject("Which meal category would you like first?")
+
+    meal_type = next(iter(categories), None)
+
+    if any(
+        re.search(
+            r"\b(?:no|not|without|avoid|skip)\s+(?:(?:a|an|any|the)\s+)?$",
+            category_text[: match.start()],
+        )
+        for match in matches
+    ):
+        return reject("Which type of food would you prefer?")
+
+    if query_category is not None:
+        query = None
+
+    if query and meal_type in {"breakfast", "lunch", "dinner"}:
+        meal_type = None
 
     portions = [numeric_value(match.group(1)) for match in QUANTITY_PATTERN.finditer(value)]
 
@@ -255,7 +297,7 @@ def compile_customer_intent(
     explicit_order = "order" in commands
     explicit_add = "add" in commands
 
-    has_food = bool(query or cuisine or restaurant or (food and food.meal_type))
+    has_food = bool(query or cuisine or restaurant or meal_type)
 
     direct_food_order = bool(
         DIRECT_FOOD_REQUEST.search(value)
@@ -329,6 +371,7 @@ def compile_customer_intent(
         "kind": ("discovery.guided" if guided else "discovery.search"),
         "query": query,
         "cuisine": cuisine,
+        "meal_type": meal_type,
         "quantity": quantity,
         "selection_hint": ("choose_best" if automatic else "ask_user"),
     }
