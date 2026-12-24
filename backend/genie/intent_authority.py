@@ -75,7 +75,9 @@ NON_FOOD_EXCLUSIONS = re.compile(
 
 QUANTITY_TOKEN = r"(?:[0-9]{1,3}|" + "|".join(sorted(NUMBER_WORDS, key=len, reverse=True)) + r")"
 
-QUANTITY_PATTERN = re.compile(r"\b(?:order|add)\s+(?:me\s+|us\s+)?" + "(" + QUANTITY_TOKEN + r")\b")
+QUANTITY_PATTERN = re.compile(
+    r"\b(?:order|add|get me|bring me|give me)\s+(?:me\s+|us\s+)?" + "(" + QUANTITY_TOKEN + r")\b"
+)
 
 SERVINGS_PATTERN = re.compile(
     r"\bfor\s+(" + QUANTITY_TOKEN + r")\b"
@@ -157,7 +159,7 @@ def extract_exclusions(message, codes):
         # Continue a list of known exclusions.
         while True:
             separator = re.match(
-                r"\s*(?:,|/|\band\b|\bor\b)\s*",
+                r"\s*(?:,\s*(?:(?:and|or)\s+)?|/|\band\b|\bor\b)\s*",
                 tail[offset:],
             )
 
@@ -174,7 +176,7 @@ def extract_exclusions(message, codes):
                 # another allergen in a list.
                 if not re.match(
                     r"(?:i\b|my\b|under\b|within\b|"
-                    r"please\b|then\b|add\b|order\b|"
+                    r"please\b|then\b|add\b|order\b|prepare\b|"
                     r"vegetarian\b|veg\b|jain\b|"
                     r"arriv\w*\b|budget\b|show\b|"
                     r"with\b|deliver\w*\b|choose\b|pick\b|select\b|preview\b|checkout\b|recommend\b|find\b|search\b)",
@@ -356,6 +358,8 @@ def authorize_semantic_plan(
     profile: ProfileConstraints,
     current_constraints,
     supported_allergens,
+    *,
+    trusted_order_intent=False,
 ):
     value = normalize_message(message)
 
@@ -383,6 +387,9 @@ def authorize_semantic_plan(
         value,
     ):
         commands.discard("order")
+
+    if trusted_order_intent:
+        commands.add("order")
 
     forbidden = {
         "checkout" if item in {"check out", "checking out"} else item

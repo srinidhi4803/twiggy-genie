@@ -1,0 +1,361 @@
+import re
+from dataclasses import replace
+
+from backend.genie.intent_authority import (
+    COMMANDS,
+    CONDITIONAL,
+    DELEGATION,
+    DIET_PATTERN,
+    NEGATED_COMMAND,
+    QUANTITY_PATTERN,
+    SERVINGS_PATTERN,
+    authorize_semantic_plan,
+    extract_limits,
+    numeric_value,
+    reject,
+)
+from backend.genie.intent_resolver import normalize_message
+from backend.genie.intents import IntentPlan
+
+FOOD_GOALS = {
+    "discover_food",
+    "prepare_order",
+    "add_food",
+    "view_menu",
+}
+
+GENERIC_WORDS = {
+    "a",
+    "an",
+    "the",
+    "some",
+    "something",
+    "anything",
+    "meal",
+    "meals",
+    "food",
+    "dish",
+    "dishes",
+    "lunch",
+    "dinner",
+    "breakfast",
+    "snack",
+    "nice",
+    "good",
+    "best",
+    "light",
+    "filling",
+    "veg",
+    "vegetarian",
+    "nonveg",
+    "jain",
+    "spicy",
+    "mild",
+    "nearby",
+}
+
+READ_ONLY_GOALS = {
+    "view_cart": "cart.view",
+    "view_preferences": "preferences.view",
+    "help": "conversation.help",
+    "out_of_scope": "conversation.out_of_scope",
+}
+
+RECOMMENDATION_REQUEST = re.compile(
+    r"^(?:please\s+)?(?:find|recommend|suggest|show|search|"
+    r"what|which|how|is|are|can you recommend|could you suggest)\b"
+    r"|\b(?:want to know|would like to know)\b"
+)
+
+DESIRE_REQUEST = re.compile(
+    r"^(?:please\s+)?(?:get me|bring me|give me|"
+    r"i want|i would like|i'd like|i need)\b"
+)
+
+CHECKOUT_REQUEST = re.compile(
+    r"\b(?:prepare|review|preview|show)\s+"
+    r"(?:my\s+|the\s+)?checkout\b"
+)
+
+
+def tokens(value):
+    return re.findall(r"\w+", (value or "").casefold())
+
+
+def stem(value):
+    return value.removesuffix("s") if len(value) > 3 else value
+
+
+def grounded(value, message):
+    if not value:
+        return True
+
+    phrase = [stem(word) for word in tokens(value)]
+    actual = [stem(word) for word in tokens(message)]
+
+    return bool(phrase) and any(
+        actual[index : index + len(phrase)] == phrase for index in range(len(actual))
+    )
+
+
+def normalize_query(food):
+    if food is None or not food.query:
+        return None
+
+    query_words = set(tokens(food.query))
+    ignored = GENERIC_WORDS | set(tokens(food.cuisine))
+
+    if not query_words.difference(ignored):
+        return None
+
+    return food.query
+
+
+def compile_customer_intent(
+    message,
+    intent,
+    profile,
+    current_constraints,
+    supported_allergens,
+):
+    value = normalize_message(message)
+    goals = intent.goals
+
+    commands = set(COMMANDS.findall(value))
+
+    if re.match(
+        r"^(?:please\s+)?order\s+"
+        r"(?:status|history|number|id|tracking|total)\b",
+        value,
+    ):
+        commands.discard("order")
+
+    forbidden = set(NEGATED_COMMAND.findall(value))
+
+    def authorize(plan, *, order_intent=False, automatic=False):
+        result = authorize_semantic_plan(
+            message,
+            IntentPlan.model_validate(plan),
+            profile,
+            current_constraints,
+            supported_allergens,
+            trusted_order_intent=order_intent,
+        )
+
+        return replace(
+            result,
+            delegated_selection=automatic and result.ok,
+        )
+
+    if len(goals) == 1:
+        goal = goals[0]
+
+        if goal.goal in READ_ONLY_GOALS:
+            return authorize(
+                {
+                    "steps": [
+                        {
+                            "id": "action",
+                            "action": {
+                                "kind": READ_ONLY_GOALS[goal.goal],
+                            },
+                        }
+                    ],
+                }
+            )
+
+        if goal.goal == "clarify":
+            return authorize(
+                {
+                    "steps": [
+                        {
+                            "id": "clarify",
+                            "action": {
+                                "kind": "conversation.clarify",
+                                "reason": (goal.clarification_reason or "unspecified"),
+                                "question": "Could you clarify your request?",
+                            },
+                        }
+                    ],
+                }
+            )
+
+    food_goals = [goal for goal in goals if goal.goal in FOOD_GOALS]
+
+    if len(food_goals) != 1 or any(
+        goal.goal not in FOOD_GOALS | {"preview_checkout"} for goal in goals
+    ):
+        return reject("Could you clarify which food or cart action you would like me to perform?")
+
+    goal = food_goals[0]
+    food = goal.food
+
+    query = normalize_query(food)
+    cuisine = food.cuisine if food else None
+    restaurant = food.restaurant_name if food else None
+
+    if not all(grounded(item, value) for item in (query, cuisine, restaurant)):
+        return reject("Which dish, cuisine or restaurant did you mean?")
+
+    portions = [numeric_value(match.group(1)) for match in QUANTITY_PATTERN.finditer(value)]
+
+    if not portions:
+        serving = SERVINGS_PATTERN.search(value)
+
+        if serving is not None:
+            portions.append(numeric_value(serving.group(1)))
+
+    if len(set(portions)) > 1:
+        return reject("How many portions would you like?")
+
+    quantity = portions[0] if portions else 1
+    proposed_quantity = food.quantity if food else goal.quantity
+
+    if not portions and proposed_quantity not in {None, 1}:
+        return reject("How many portions would you like?")
+
+    if not 1 <= quantity <= 100:
+        return reject("Please specify a quantity between 1 and 100.")
+
+    # Model-proposed diet and allergens are not authorization.
+    # The existing authority reconstructs them independently.
+    limits = goal.constraints
+
+    constraints = {
+        "budget": limits.budget,
+        "max_price": limits.max_price,
+        "max_eta_minutes": limits.max_eta_minutes,
+        "min_rating": limits.min_rating,
+        "ranking": "rating",
+    }
+
+    if re.search(r"\b(?:not|less)\s+spicy\b", value):
+        constraints["spice_max"] = 2
+
+    elif food and food.spice_preference == "spicy" and "spicy" in tokens(value):
+        constraints["spice_min"] = 3
+
+    elif food and food.spice_preference == "mild" and "mild" in tokens(value):
+        constraints["spice_max"] = 2
+
+    explicit_order = "order" in commands
+    explicit_add = "add" in commands
+
+    has_food = bool(query or cuisine or restaurant or (food and food.meal_type))
+
+    implicit_order = not RECOMMENDATION_REQUEST.search(value) and (
+        bool(DESIRE_REQUEST.search(value) and has_food)
+        or bool(query and portions and value.startswith(query.casefold()))
+    )
+
+    requested_checkout = bool(
+        commands.intersection({"checkout", "check out", "preview", "review"})
+        or CHECKOUT_REQUEST.search(value)
+    )
+
+    order_intent = explicit_order or implicit_order or (requested_checkout and has_food)
+
+    prepare = order_intent or explicit_add
+
+    if forbidden.intersection({"order", "ordering", "add", "adding"}):
+        prepare = False
+
+    if prepare and CONDITIONAL.search(value):
+        return reject("Could you clarify the condition before I prepare your order?")
+
+    preview = (
+        prepare
+        and (order_intent or requested_checkout)
+        and not forbidden.intersection(
+            {
+                "checkout",
+                "check out",
+                "checking out",
+                "preview",
+                "review",
+            }
+        )
+    )
+
+    budget, price, eta = extract_limits(value)
+
+    sufficiently_specified = bool(
+        has_food
+        or portions
+        or budget
+        or price
+        or eta
+        or DIET_PATTERN.search(value)
+        or constraints.get("spice_min") is not None
+        or constraints.get("spice_max") is not None
+        or DELEGATION.search(value)
+        or re.match(r"^(?:please\s+)?(?:choose|pick|select)\b", value)
+    )
+
+    automatic = prepare and sufficiently_specified
+
+    if re.search(
+        r"\b(?:let me choose|i will choose|show me options)\b",
+        value,
+    ):
+        automatic = False
+
+    guided = not sufficiently_specified or (prepare and not automatic)
+
+    if guided:
+        constraints["ranking"] = "nearest"
+
+    action = {
+        "kind": ("discovery.guided" if guided else "discovery.search"),
+        "query": query,
+        "cuisine": cuisine,
+        "quantity": quantity,
+        "selection_hint": ("choose_best" if automatic else "ask_user"),
+    }
+
+    if restaurant:
+        action["restaurant"] = {
+            "source": "name",
+            "value": restaurant,
+        }
+
+    steps = [
+        {
+            "id": "discover",
+            "action": action,
+        }
+    ]
+
+    if prepare:
+        steps.append(
+            {
+                "id": "add",
+                "depends_on": ["discover"],
+                "action": {
+                    "kind": "cart.add",
+                    "quantity": quantity,
+                    "target": {
+                        "source": "step_result",
+                        "from_step": "discover",
+                    },
+                },
+            }
+        )
+
+        if preview:
+            steps.append(
+                {
+                    "id": "preview",
+                    "depends_on": ["add"],
+                    "action": {"kind": "checkout.preview"},
+                }
+            )
+
+    return authorize(
+        {
+            "constraints": constraints,
+            "steps": steps,
+        },
+        order_intent=order_intent,
+        automatic=automatic,
+    )

@@ -6,10 +6,12 @@ from sqlalchemy import select
 
 from backend.auth.schemas import ProfileConstraints
 from backend.cart.service import view_cart
+from backend.config import get_settings
 from backend.db import get_session_factory
 from backend.genie.agent_loop import AgentResult, finish_from_evidence
 from backend.genie.cart_workflows import prepare_relative_swap
 from backend.genie.intent_authority import authorize_semantic_plan
+from backend.genie.intent_compiler import compile_customer_intent
 from backend.genie.intent_resolver import resolve_turn
 from backend.genie.order_workflows import prepare_order_request
 from backend.genie.plan_actions import CommercePlanDriver
@@ -31,6 +33,7 @@ from backend.genie.responses import (
     tool_error_summary,
 )
 from backend.genie.schemas import ConversationContext, TurnRequest
+from backend.genie.semantic_intent import interpret_intent
 from backend.genie.semantic_interpreter import SemanticRequest, interpret_request
 from backend.genie.state import database_now, fenced_turn, renew_lease
 from backend.models import Allergen
@@ -342,7 +345,10 @@ async def run_structured_workflow(
             # A new request supersedes older unresolved choices.
             await persist(abandon_plan(previous))
 
-        interpretation = await interpret_request(
+        use_goal_compiler = get_settings().genie_goal_compiler
+        interpreter = interpret_intent if use_goal_compiler else interpret_request
+
+        interpretation = await interpreter(
             SemanticRequest(
                 message=prompt_data["current_request"],
                 profile=profile,
@@ -373,15 +379,22 @@ async def run_structured_workflow(
                 },
             ), usage
 
-        plan = interpretation.plan
-
-        authorization = authorize_semantic_plan(
-            request.message,
-            plan,
-            profile,
-            context.constraints,
-            allergens,
-        )
+        if use_goal_compiler:
+            authorization = compile_customer_intent(
+                request.message,
+                interpretation.intent,
+                profile,
+                context.constraints,
+                allergens,
+            )
+        else:
+            authorization = authorize_semantic_plan(
+                request.message,
+                interpretation.plan,
+                profile,
+                context.constraints,
+                allergens,
+            )
 
         if not authorization.ok:
             return AgentResult(
