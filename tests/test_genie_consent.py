@@ -925,6 +925,7 @@ def test_controller_persists_clarification(checkout_data):
             lease,
             connector=connector,
             model_factory=model_factory,
+            structured_workflows=False,
         )
     )
 

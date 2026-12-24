@@ -101,6 +101,7 @@ def build_plan_graph(driver, persist):
             outcome, notice = await driver.resolve_discovery_result(
                 prepared,
                 outcome,
+                execution,
             )
 
         results = [

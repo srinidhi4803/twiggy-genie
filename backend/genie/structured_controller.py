@@ -5,13 +5,19 @@ from datetime import timedelta
 from sqlalchemy import select
 
 from backend.auth.schemas import ProfileConstraints
+from backend.cart.schemas import CartConstraints
 from backend.cart.service import view_cart
 from backend.config import get_settings
 from backend.db import get_session_factory
 from backend.genie.agent_loop import AgentResult, finish_from_evidence
-from backend.genie.budget_quotes import create_budget_quote, resolve_budget_quote
+from backend.genie.budget_quotes import (
+    create_budget_quote,
+    probe_budget_quote,
+    resolve_budget_quote,
+)
 from backend.genie.budget_workflows import (
     authorize_budget_for_turn,
+    explicit_prompt_budget,
     requested_order_budget,
 )
 from backend.genie.cart_workflows import prepare_relative_swap
@@ -444,13 +450,53 @@ async def run_structured_workflow(
             ), usage
 
         if use_goal_compiler:
+            effective_profile = profile.model_copy(update={"budget": cart.budget_paise // 100})
+
             authorization = compile_customer_intent(
                 request.message,
                 interpretation.intent,
-                profile.model_copy(update={"budget": cart.budget_paise // 100}),
+                effective_profile,
                 context.constraints,
                 allergens,
             )
+
+            requested_budget = explicit_prompt_budget(request.message)
+
+            current_budget = effective_profile.budget
+
+            if context.constraints and context.constraints.budget is not None:
+                current_budget = min(
+                    current_budget,
+                    context.constraints.budget,
+                )
+
+            if (
+                requested_budget is not None
+                and requested_budget > current_budget
+                and authorization.plan is not None
+                and any(step.action.kind == "cart.add" for step in authorization.plan.steps)
+            ):
+                proposed_constraints = (context.constraints or CartConstraints()).model_copy(
+                    update={"budget": requested_budget}
+                )
+
+                authorization = compile_customer_intent(
+                    request.message,
+                    interpretation.intent,
+                    profile.model_copy(update={"budget": requested_budget}),
+                    proposed_constraints,
+                    allergens,
+                )
+
+                if authorization.plan is not None and any(
+                    step.action.kind == "cart.add" for step in authorization.plan.steps
+                ):
+                    cart = await asyncio.to_thread(
+                        authorize_budget_for_turn,
+                        lease,
+                        cart.version,
+                        prompt_budget=requested_budget,
+                    )
         else:
             authorization = authorize_semantic_plan(
                 request.message,
@@ -532,23 +578,34 @@ async def run_structured_workflow(
 
             return immediate, usage
 
+    async def probe(execution):
+        return await asyncio.to_thread(
+            probe_budget_quote,
+            lease,
+            execution,
+        )
+
+    driver = CommercePlanDriver(
+        executor,
+        recommendation_policy=get_settings().genie_goal_compiler,
+        allow_delegated_selection=(authorization is not None and authorization.delegated_selection),
+        budget_quote_probe=(
+            probe if get_settings().genie_goal_compiler and authorization is not None else None
+        ),
+    )
+
     result = await run_plan(
         execution,
-        CommercePlanDriver(
-            executor,
-            recommendation_policy=get_settings().genie_goal_compiler,
-            allow_delegated_selection=(
-                authorization is not None and authorization.delegated_selection
-            ),
-        ),
+        driver,
         persist,
     )
 
-    if get_settings().genie_goal_compiler and authorization is not None:
+    if driver.budget_quote is not None:
         quote = await asyncio.to_thread(
             create_budget_quote,
             lease,
             result["execution"],
+            driver.budget_quote,
         )
 
         if quote is not None:

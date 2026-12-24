@@ -1,3 +1,4 @@
+import sys
 import time
 from contextlib import asynccontextmanager
 from uuid import uuid4
@@ -174,15 +175,14 @@ async def verify_ollama_workflow(base_url):
                     candidate.dish.line_total_paise / 100,
                 )
 
-        if candidates:
+        explicit_budget = "--explicit-budget" in sys.argv
+        quoted_dish_id = None
+        requested_cap = None
+
+        if candidates and not explicit_budget:
             message = "order 10 paneer biryanis for the office"
 
         else:
-            print(
-                "NOTICE: Original intent has no eligible matching dish "
-                "even without the budget restriction."
-            )
-
             with get_session_factory().begin() as session:
                 available, _ = eligible_candidates(
                     session,
@@ -199,16 +199,23 @@ async def verify_ollama_workflow(base_url):
                     candidate for candidate in available if candidate.dish.line_total_paise > 200000
                 ]
 
-                assert suitable, "No eligible high-value order available"
+                assert suitable, "No eligible high-value dish found"
 
                 candidate = suitable[0]
 
+                quoted_dish_id = candidate.dish.id
+
                 message = f"Order 10 {candidate.dish.name} from {candidate.restaurant.name}"
 
-                print("===== INDEPENDENT HIGH-VALUE WORKFLOW TEST =====")
                 print("Available dish:", candidate.dish.name)
-                print("Restaurant:", candidate.restaurant.name)
                 print("Actual total INR:", candidate.dish.line_total_paise / 100)
+
+                if explicit_budget:
+                    requested_cap = ((candidate.dish.line_total_paise + 99) // 100) + 100
+
+                    message += f" under INR {requested_cap}"
+
+                    print("Explicit prompt budget INR:", requested_cap)
 
         result, context, names, _usage = await submit(
             message,
@@ -216,43 +223,66 @@ async def verify_ollama_workflow(base_url):
         )
 
         assert model_calls == 1
+        assert names.count("search_restaurants") == 1
+        assert "place_order" not in names
 
-        quote = context.pending_budget_quote
+        if explicit_budget:
+            assert result.kind == "CHECKOUT_PREVIEW", result.text
+            assert context.pending_budget_quote is None
+            assert "add_to_cart" in names
 
-        assert quote is not None, (
-            "No budget quotation generated. Inspect the actual catalogue prices and Genie response."
-        )
+            expected_dish_id = quoted_dish_id
+            expected_budget = requested_cap
 
-        assert quote.quantity == 10
-        assert quote.original_budget_paise == 40000
-        assert quote.total_paise > 40000
+            print("PASS: Explicit prompt budget took precedence")
+            print("PASS: No redundant budget approval required")
 
-        with get_session_factory().begin() as session:
-            cart = view_cart(session, user_id)
+        else:
+            quote = context.pending_budget_quote
 
-            assert not cart.items
-            assert cart.budget_paise == 40000
+            assert quote is not None
+            assert quote.quantity == 10
+            assert quote.original_budget_paise == 40000
+            assert quote.total_paise > 40000
+            assert "add_to_cart" not in names
 
-        print("PASS: Actual price quoted with no unauthorized cart mutation")
+            with get_session_factory().begin() as session:
+                cart = view_cart(session, user_id)
 
-        result, context, names, _usage = await submit(
-            "yes",
-            forbidden_model,
-        )
+                assert not cart.items
+                assert cart.budget_paise == 40000
 
-        assert result.kind == "CHECKOUT_PREVIEW", result.text
+            expected_dish_id = quote.option.resource_id
+            expected_budget = quote.proposed_budget
+
+            result, context, names, _usage = await submit(
+                "yes",
+                forbidden_model,
+            )
+
+            print("PASS: Budget approval resumed without LLM")
+
+        assert result.kind == "CHECKOUT_PREVIEW"
         assert context.pending_budget_quote is None
 
         preview = result.payload
         cart = preview["cart"]
 
         assert len(cart["items"]) == 1
-        assert cart["items"][0]["dish_id"] == quote.option.resource_id
+        assert cart["items"][0]["dish_id"] == expected_dish_id
         assert cart["items"][0]["quantity"] == 10
-        assert cart["total_paise"] <= quote.proposed_budget * 100
+        assert cart["total_paise"] <= expected_budget * 100
+        assert cart["budget_paise"] == expected_budget * 100
         assert "confirmation_id" not in preview
 
-        print("PASS: Budget approval resumed original order without LLM")
+        with get_session_factory().begin() as session:
+            count = session.scalar(
+                select(func.count()).select_from(Order).where(Order.user_id == user_id)
+            )
+
+            assert count == 0
+
+        print("PASS: Checkout preview verified before order authorization")
 
         result, _, names, _usage = await submit(
             "yes",

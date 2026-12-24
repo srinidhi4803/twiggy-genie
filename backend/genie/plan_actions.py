@@ -284,9 +284,12 @@ class CommercePlanDriver:
         *,
         allow_delegated_selection=False,
         recommendation_policy=False,
+        budget_quote_probe=None,
     ):
         self.executor = executor
         self.recommendation_policy = recommendation_policy
+        self.budget_quote_probe = budget_quote_probe
+        self.budget_quote = None
 
         # Trusted caller decision, not an LLM-generated permission.
         self.allow_delegated_selection = allow_delegated_selection
@@ -442,12 +445,23 @@ class CommercePlanDriver:
 
         return RejectedStep("UNSUPPORTED_PLAN_ACTION")
 
-    async def resolve_discovery_result(self, prepared, outcome):
+    async def resolve_discovery_result(self, prepared, outcome, execution=None):
         """Offer alternatives using the same hard constraints."""
 
         result = SearchResult.model_validate(outcome.data)
 
         if self.recommendation_policy:
+            if (
+                not result.matching_dish_count
+                and self.budget_quote_probe is not None
+                and execution is not None
+                and result.requested_restaurant_status not in {"not_found", "closed"}
+            ):
+                self.budget_quote = await self.budget_quote_probe(execution)
+
+                if self.budget_quote is not None:
+                    return outcome, ("Matching food is available but exceeds your current budget.")
+
             arguments, notice = alternative_search(prepared.arguments, result)
 
             if arguments is None:

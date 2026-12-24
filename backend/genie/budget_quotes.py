@@ -25,15 +25,14 @@ from backend.models import GenieTurn
 from backend.policies.profile import get_user_profile
 
 
-def create_budget_quote(lease, execution):
-    """Quote an otherwise eligible order without mutating the cart."""
+def probe_budget_quote(lease, execution):
+    """Check whether the original order is blocked only by its budget."""
 
     steps = execution.plan.steps
 
     if (
-        execution.status != "WAITING_FOR_INPUT"
-        or len(execution.receipts) != 1
-        or not execution.receipts[0].notice
+        execution.status != "RUNNING"
+        or execution.receipts
         or len(steps) not in {2, 3}
         or not isinstance(steps[0].action, DiscoveryAction)
         or not isinstance(steps[1].action, CartAddAction)
@@ -54,7 +53,7 @@ def create_budget_quote(lease, execution):
         if (
             context.intent_execution is None
             or context.intent_execution.id != execution.id
-            or context.intent_execution.status != "WAITING_FOR_INPUT"
+            or context.intent_execution.status != "RUNNING"
         ):
             return None
 
@@ -110,6 +109,43 @@ def create_budget_quote(lease, execution):
             source_turn_id=turn.id,
             expires_at=database_now(session) + timedelta(minutes=5),
         )
+
+        renew_lease(session, lease)
+
+        return quote
+
+
+def create_budget_quote(lease, execution, quote):
+    """Persist a verified quotation after the graph has paused."""
+
+    if (
+        execution.status != "WAITING_FOR_INPUT"
+        or len(execution.receipts) != 1
+        or execution.receipts[0].entities
+        or not execution.receipts[0].notice
+    ):
+        return None
+
+    with get_session_factory().begin() as session:
+        conversation, turn = fenced_turn(session, lease)
+
+        context = ConversationContext.model_validate(conversation.context_state)
+
+        cart = view_cart(session, lease.user_id)
+        profile = get_user_profile(session, lease.user_id)
+
+        if (
+            context.intent_execution is None
+            or context.intent_execution.id != execution.id
+            or context.intent_execution.status != "WAITING_FOR_INPUT"
+            or quote.plan != execution.plan
+            or quote.source_turn_id != turn.id
+            or quote.cart_version != cart.version
+            or quote.profile_version != profile.version
+            or database_now(session) >= quote.expires_at
+            or cart.items
+        ):
+            return None
 
         context.intent_execution = abandon_plan(execution)
         context.pending_budget_quote = quote

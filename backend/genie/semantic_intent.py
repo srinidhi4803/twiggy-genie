@@ -148,6 +148,9 @@ Return semantic goals and parameters, not execution instructions.
 - Do not invent food details or eligibility conclusions.
 - Preserve negation, conditional requests and explicit delegation.
 - Never authorize actual order placement.
+- Missing budget or unknown catalogue availability is not a reason to clarify.
+- For ordering requests with unspecified food, extract the order goal and quantity;
+  the application will search and decide whether a choice is needed.
 - Use clarify only if essential meaning cannot be interpreted safely.
 
 The application applies saved profile restrictions separately.

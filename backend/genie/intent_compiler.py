@@ -10,7 +10,6 @@ from backend.genie.intent_authority import (
     QUANTITY_PATTERN,
     SERVINGS_PATTERN,
     authorize_semantic_plan,
-    extract_limits,
     numeric_value,
     reject,
 )
@@ -277,14 +276,8 @@ def compile_customer_intent(
         )
     )
 
-    budget, price, eta = extract_limits(value)
-
     sufficiently_specified = bool(
         has_food
-        or portions
-        or budget
-        or price
-        or eta
         or DIET_PATTERN.search(value)
         or constraints.get("spice_min") is not None
         or constraints.get("spice_max") is not None
