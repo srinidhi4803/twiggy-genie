@@ -132,8 +132,21 @@ def allergen_vocabulary(codes):
     return terms
 
 
-def extract_exclusions(message, codes):
-    terms = allergen_vocabulary(codes)
+def extract_exclusions(message, codes, *, profile_allergens=()):
+    terms = {term: {code} for term, code in allergen_vocabulary(codes).items()}
+
+    if profile_allergens:
+        for phrase in (
+            "my allergens",
+            "my allergies",
+            "my saved allergens",
+            "my saved allergies",
+            "all my allergens",
+            "all my allergies",
+            "allergens in my profile",
+            "allergies in my profile",
+        ):
+            terms[phrase] = set(profile_allergens)
 
     if not terms:
         return set(), False
@@ -154,7 +167,7 @@ def extract_exclusions(message, codes):
                 unresolved = True
             continue
 
-        excluded.add(terms[match.group()])
+        excluded.update(terms[match.group()])
 
         offset = match.end()
 
@@ -188,14 +201,14 @@ def extract_exclusions(message, codes):
 
                 break
 
-            excluded.add(terms[next_term.group()])
+            excluded.update(terms[next_term.group()])
             offset = next_offset + next_term.end()
 
     for match in re.finditer(
         r"\b(" + vocabulary + r")(?:[- ]free|\s+allergy)\b",
         message,
     ):
-        excluded.add(terms[match.group(1)])
+        excluded.update(terms[match.group(1)])
 
     if re.search(r"\ballerg(?:ic|y|ies)\b", message) and not excluded:
         unresolved = True
@@ -443,6 +456,7 @@ def authorize_semantic_plan(
     exclusions, unresolved = extract_exclusions(
         value,
         set(supported_allergens) | set(profile.allergens),
+        profile_allergens=profile.allergens,
     )
 
     if unresolved:

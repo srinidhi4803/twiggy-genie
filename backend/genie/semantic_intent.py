@@ -153,6 +153,9 @@ Return semantic goals and parameters, not execution instructions.
   the application will search and decide whether a choice is needed.
 - Use clarify only if essential meaning cannot be interpreted safely.
 
+References to my allergens or my allergies mean saved profile exclusions.
+Do not request that the customer repeat those saved exclusions.
+Extract the food goal normally.
 The application applies saved profile restrictions separately.
 The application decides which tools and workflows to execute.
 """.strip()
