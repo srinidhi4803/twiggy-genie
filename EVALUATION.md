@@ -1,6 +1,6 @@
 # Twiggy Genie - Evaluation Report
 
-## Evaluation baseline
+## Historical 40-intent evaluation baseline
 
 - Date: 24 December 2026
 - Application revision: cb3a5d64903ca633e834281cb7a59fc1de418756
@@ -192,3 +192,83 @@ The original final assessment report is stored locally at:
 
 Results may vary with model behavior, infrastructure, catalogue
 availability and inference server workload.
+
+## Post-baseline application enhancements
+
+Latest documented application revision: `28abc7b`.
+
+The following changes were introduced after documentation revision
+`5cf798c`:
+
+| Commit | Enhancement |
+| --- | --- |
+| 3312dce | Render API and order simulator startup |
+| d4e0bf1 | Safe model-provider failure diagnostics |
+| 738133a | Saved allergen reference resolution |
+| 448cff2 | Deterministic cart additions and reusable budget approval |
+| 4091a7f | Strict structured intent extraction for Groq GPT OSS |
+| d3bebf6 | Meal category discovery and contextual cart budget approvals |
+| 28abc7b | Deterministic exact and partial restaurant menu discovery |
+
+## Latest backend regression
+
+| Metric | Result |
+| --- | --- |
+| Tests passed | 416 |
+| Tests failed | 0 |
+| Execution time | 19.15 seconds |
+| Backend Genie Ruff checks | Passed |
+| Git diff validation | Passed |
+
+Regression command:
+
+    uv run --locked pytest -q
+
+## Live restaurant discovery verification
+
+The live verification used the authenticated MCP server and
+real Genie structured controller.
+
+Evaluation profile:
+
+- City: Hyderabad
+- Diet: vegetarian
+- Excluded allergen: peanut
+- Budget: INR 500
+
+| Request | Result | MCP tools |
+| --- | --- | --- |
+| what are available in masala point 100 | PASS | get_menu |
+| search masala point | PASS | get_menu |
+| masala point 100 | PASS | get_menu |
+| search biryani | PASS | search_restaurants, view_cart |
+
+For the three restaurant-menu requests, the model factory was
+configured to raise an assertion if invoked.
+
+All three completed successfully without model invocation.
+
+Additional assertions verified:
+
+- Returned menu dishes were vegetarian.
+- Returned menu dishes excluded peanut.
+- Returned menu dish prices did not exceed INR 500.
+- Normal food discovery remained functional.
+- The cart remained unchanged throughout verification.
+- Temporary evaluation users were cleaned up.
+
+The normal biryani discovery request retained the model-assisted
+path and was not included in the zero-LLM assertion.
+
+## Evaluation interpretation
+
+The historical 36/40 task success result remains unchanged.
+
+The latest 416-test regression and targeted live MCP verification
+are separate verification results.
+
+A fresh execution of all 40 supplied intents is required before
+reporting updated task success, constraint violation counts,
+average latency, token consumption or inference cost.
+
+No improvement to official hidden-test performance is claimed.

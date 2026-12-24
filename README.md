@@ -14,6 +14,14 @@ conversations or external MCP-compatible assistants.
 - Authenticated MCP server with typed tools.
 - Hybrid Genie agent using LangChain and LangGraph.
 - Multi-turn cart management and contextual intent resolution.
+- Deterministic exact and partial restaurant-name discovery.
+- Restaurant menu retrieval without LLM inference for recognized requests.
+- Meal category discovery and contextual food recommendations.
+- Deterministic cart additions and contextual cart modifications.
+- Cart-specific reusable budget authorization.
+- Saved customer allergen reference resolution.
+- Strict structured intent extraction for Groq GPT OSS.
+- Safe model-provider failure diagnostics.
 - Shared recommendation and alternative-selection policy.
 - Explicit checkout confirmation and high-value approval.
 - Streaming chat, visible tool activity and live cart.
@@ -59,7 +67,13 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for the detailed design.
 
 ## Evaluation results
 
-Final local evaluation: 24 December 2026.
+Historical 40-intent evaluation baseline: 24 December 2026.
+
+Evaluation revision: cb3a5d6.
+Latest documented application revision: 28abc7b.
+
+The baseline metrics below have not been recomputed after the
+subsequent application enhancements.
 
 | Metric | Result |
 | --- | ---: |
@@ -249,7 +263,13 @@ Backend regression:
     uv run --locked pytest -q -W error
     uv run --locked alembic check
 
-Latest reported backend regression: 414 tests passed.
+Latest reported backend regression: 416 tests passed in 19.15 seconds.
+
+The latest run used `uv run --locked pytest -q`.
+
+Additional live MCP verification confirmed exact and partial restaurant
+discovery, dietary and allergen filtering, budget compliance and
+zero LLM invocations for the tested restaurant-menu requests.
 
 Frontend verification:
 
@@ -286,10 +306,33 @@ tool evidence, latency, token usage and inference cost.
 
 ## Deployment status
 
-Local application and integration verification are complete.
+Local application and integration verification have been performed.
+
+Render startup support is implemented through
+`scripts/render_start.sh` for the API and order simulator.
+
+Public deployment readiness and production verification are
+separate from local regression results.
 
 Public deployment requires HTTPS, production database configuration,
 secure model credentials and appropriate MCP host/origin settings.
 
 All food orders and delivery transitions are simulated.
 No real payments or restaurant transactions are performed.
+
+## Example conversational workflows
+
+| User request | Genie behavior |
+| --- | --- |
+| What are available in Masala Point 100? | Resolve the restaurant and retrieve its eligible menu |
+| Search Masala Point | Resolve the partial restaurant name |
+| Masala Point 100 | Recognize the restaurant-name-only request |
+| Search biryani | Execute normal food discovery |
+| Add a recommended item | Resolve the selection and validate the cart mutation |
+| Approve a quoted budget | Apply authorized cart-specific budget handling |
+
+Restaurant names above are examples from the supplied catalogue,
+not hardcoded application requirements.
+
+Discovery does not itself modify the cart.
+Budget approval remains separate from checkout consent.

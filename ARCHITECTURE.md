@@ -282,7 +282,10 @@ The final sample evaluation achieved:
 - 2.77 average MCP tool calls.
 - 10.51 seconds average end-to-end latency.
 
-The latest reported backend regression contains 414 passing tests.
+The latest reported backend regression contains 416 passing tests.
+
+The 40-intent evaluation metrics above belong to revision cb3a5d6.
+They have not been recomputed for revision 28abc7b.
 
 Catalogue availability can prevent otherwise valid requests from
 being fulfilled. Genie must not fabricate availability, prices
@@ -293,7 +296,129 @@ The measured sample results do not guarantee hidden-test performance.
 Preference learning and bonus features are outside the current
 frozen implementation scope.
 
-Public deployment and external production verification are the
-remaining delivery milestones.
+Render startup support has been implemented for the API and
+order simulator. External production verification remains separate
+from the recorded local verification.
 
 See EVALUATION.md for the detailed evaluation results.
+
+## 15. Deterministic restaurant menu discovery
+
+Implementation:
+
+- `backend/genie/menu_workflows.py`
+- `backend/genie/structured_controller.py`
+
+Recognized restaurant requests can bypass semantic model inference.
+
+    User message
+         |
+    Restaurant-name resolution
+         |
+    Exact or partial catalogue match
+         |
+    Clarification when selection is ambiguous
+         |
+    Authenticated get_menu tool
+         |
+    Eligible menu response
+
+The workflow supports explicit menu requests, partial restaurant
+names and restaurant-name-only messages.
+
+Restaurant discovery is scoped to the applicable delivery context.
+Dietary, allergen and budget constraints remain enforced.
+
+Menu discovery is read-only and does not modify the cart.
+
+Unresolved food discovery requests retain the normal semantic
+interpretation and recommendation path.
+
+## 16. Meal category discovery
+
+Implementation:
+
+- `backend/catalogue/categories.py`
+- `backend/catalogue/search.py`
+- `backend/catalogue/schemas.py`
+- `backend/genie/intent_resolver.py`
+
+Category-aware discovery extends the existing catalogue search
+and intent resolution capabilities.
+
+The category layer does not replace backend eligibility checks.
+Recommendations remain grounded in available catalogue items.
+
+## 17. Contextual cart operations and budget authorization
+
+Implementation:
+
+- `backend/cart/budget_approval.py`
+- `backend/cart/recommendations.py`
+- `backend/cart/router.py`
+- `backend/genie/chat_cart_changes.py`
+- `backend/genie/intent_authority.py`
+
+Deterministic cart additions and contextual cart changes extend
+the existing conversational commerce workflow.
+
+Budget authorization can be reused within its applicable
+cart-specific scope, subject to backend validation.
+
+Saved profile budgets are not permanently changed by temporary
+cart authorization.
+
+Budget approval does not authorize order placement.
+
+## 18. Saved allergen references
+
+Genie resolves references to saved customer allergens using
+the authenticated customer profile.
+
+This extends contextual intent resolution without allowing
+the language model to bypass mandatory allergen restrictions.
+
+## 19. Structured provider integration
+
+Implementation:
+
+- `backend/genie/providers/chat_completions.py`
+- `backend/genie/providers/factory.py`
+- `backend/genie/providers/schema.py`
+- `backend/genie/semantic_intent.py`
+- `backend/genie/semantic_schema.py`
+
+Groq GPT OSS integration supports strict structured intent extraction.
+
+Provider output is interpreted through the structured intent
+pipeline rather than granting the model direct commerce authority.
+
+Provider failure diagnostics support troubleshooting while
+preserving the separation between inference and commerce execution.
+
+## 20. Frontend commerce integration
+
+Updated components:
+
+- `frontend/src/components/genie/chat-turn.tsx`
+- `frontend/src/components/genie/workspace.tsx`
+- `frontend/src/lib/genie-api.ts`
+- `frontend/src/lib/genie-contracts.ts`
+- `frontend/src/lib/use-genie.ts`
+- `frontend/src/lib/server/routes.ts`
+
+These changes integrate the enhanced cart and contextual budget
+workflows with the conversational frontend.
+
+The authenticated backend remains the authority for cart state,
+budget authorization and checkout validation.
+
+## 21. Deployment startup
+
+`scripts/render_start.sh` provides Render startup support for
+the API and persistent order simulator.
+
+Deployment configuration must supply the required database,
+authentication, model-provider and MCP environment settings.
+
+No real payment processing or restaurant transactions are performed.
