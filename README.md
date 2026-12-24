@@ -2,54 +2,172 @@
 
 AI-native food ordering through the Model Context Protocol (MCP).
 
-## Implemented
+Twiggy Genie allows customers to discover food, manage their cart,
+confirm orders and track deliveries through natural-language
+conversations or external MCP-compatible assistants.
 
-- FastAPI commerce API and PostgreSQL persistence
-- Secure authentication and per-user resource isolation
-- Validated catalogue ingestion: 120 restaurants and 3000 dishes
-- Constraint-aware search and delivery ETA calculation
-- Transactional carts and atomic cart edits
-- Secure, expiring checkout confirmations
-- Independent approval for orders above INR 2000
-- Persistent order lifecycle simulator
-- Authenticated server using the official MCP Python SDK
+## Features
 
-Genie agent, frontend, intent evaluations and deployment are in progress.
+- Secure authentication and persistent customer profiles.
+- Catalogue containing 120 restaurants and 3,000 dishes.
+- Dietary, allergen, price, rating and delivery-time filtering.
+- Authenticated MCP server with typed tools.
+- Hybrid Genie agent using LangChain and LangGraph.
+- Multi-turn cart management and contextual intent resolution.
+- Shared recommendation and alternative-selection policy.
+- Explicit checkout confirmation and high-value approval.
+- Streaming chat, visible tool activity and live cart.
+- Persistent conversation history and simulated order tracking.
+
+## Technology stack
+
+| Layer | Technology |
+| --- | --- |
+| Frontend | Next.js, React, TypeScript |
+| Backend | Python 3.11, FastAPI |
+| Database | PostgreSQL, SQLAlchemy, Alembic |
+| MCP | Official Python MCP SDK, Streamable HTTP |
+| Semantic interpretation | LangChain |
+| Workflow orchestration | LangGraph |
+| Model providers | Ollama, OpenAI, Groq, Gemini |
+| Infrastructure | Docker |
+| Testing | Pytest, Playwright, TypeScript tests |
+
+## Architecture
+
+    External AI assistants --> MCP server
+                                    |
+    Next.js --> Genie controller --> MCP server
+                     |              |
+             LangChain / LangGraph |
+                                    v
+                          Commerce services
+                                    |
+                          Backend guardrails
+                                    |
+                              PostgreSQL
+                                    ^
+                             Order worker
+
+The language model interprets unresolved natural-language requests.
+Validated deterministic workflows execute commerce operations.
+
+Authentication, dietary restrictions, allergens, budgets and checkout
+authorization are enforced independently of the language model.
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the detailed design.
+
+## Evaluation results
+
+Final local evaluation: 24 December 2026.
+
+| Metric | Result |
+| --- | ---: |
+| Sample intents evaluated | 40 |
+| Passed | 36 |
+| Task success | 90.0% |
+| Constraint violations | 0 |
+| Average MCP tool calls | 2.77 |
+| Average end-to-end latency | 10.51 seconds |
+| Total input tokens | 12,266 |
+| Total output tokens | 4,379 |
+| External inference charges | USD 0.00 |
+
+Model: qwen3.6:27b through Ollama.
+
+Local hardware, electricity and operating costs are excluded.
+Results are from the supplied sample intents, not official hidden tests.
+
+See [EVALUATION.md](EVALUATION.md) for methodology, reproducibility
+and analysis of the four unsuccessful cases.
 
 ## Local setup
 
-Requirements: Python 3.11, UV and Docker.
+### Prerequisites
 
-Copy .env.example to .env and configure matching database credentials.
+- Python 3.11
+- UV package manager
+- Docker and Docker Compose
+- Node.js 22.23.4
+- Configured LLM provider
+- Supplied challenge dataset
+
+### 1. Configure the backend
+
+Copy `.env.example` to `.env` and configure the database credentials.
 
     docker compose up -d --wait
     uv sync --locked
     uv run --locked alembic upgrade head
 
-Extract the supplied dataset into data/raw/twiggy_genie_v1.
+Extract the supplied catalogue to `data/raw/twiggy_genie_v1`.
 
     uv run --locked python -m backend.catalogue.ingestion --source data/raw/twiggy_genie_v1
 
-Start the application:
+### 2. Configure Genie
+
+Set the following in the backend `.env`:
+
+    GENIE_STRUCTURED_WORKFLOWS=true
+    GENIE_GOAL_COMPILER=true
+    GENIE_MODEL_PROVIDER=ollama
+    GENIE_MODEL_NAME=qwen3.6:27b
+    OLLAMA_BASE_URL=http://127.0.0.1:11434/v1
+    GENIE_MCP_URL=http://127.0.0.1:8000/mcp
+
+Adjust the endpoint according to the actual Ollama server.
+
+Generate a secure Fernet key:
+
+    uv run --locked python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+
+Store the generated key as `GENIE_CONFIRMATION_KEY` in `.env`.
+
+Hosted providers can be configured using their corresponding
+model names and server-side API credentials.
+
+Never commit `.env`, API keys or authentication tokens.
+
+### 3. Start the backend
 
     uv run --locked uvicorn backend.main:app --host 127.0.0.1 --port 8000
 
-Start the order worker in a separate terminal:
+API documentation: http://127.0.0.1:8000/docs
+
+### 4. Start the order simulator
+
+In another terminal:
 
     uv run --locked python -m backend.orders.worker
 
-API documentation: http://127.0.0.1:8000/docs
+### 5. Start the frontend
 
-## MCP connection
+Copy `frontend/.env.example` to `frontend/.env.local`.
+
+    BACKEND_URL=http://127.0.0.1:8000
+    APP_ORIGIN=http://localhost:3000
+
+Install and start:
+
+    cd frontend
+    npm ci
+    npm run dev
+
+Open http://localhost:3000.
+
+## MCP integration
 
 - Endpoint: http://127.0.0.1:8000/mcp
 - Transport: Streamable HTTP
 - Authentication: Authorization: Bearer TOKEN
-- Official MCP Python SDK 2.4.0
 
 ### Evaluation token
 
-POST /api/eval/token with a JSON profile:
+The required endpoint creates a fresh evaluation user:
+
+    POST /api/eval/token
+
+Example request:
 
     {
       "diet": "veg",
@@ -58,122 +176,120 @@ POST /api/eval/token with a JSON profile:
       "budget": 300
     }
 
-The endpoint creates a fresh user and returns only the token field.
-Pass the returned token in the MCP Authorization header.
+Response:
+
+    {
+      "token": "<evaluation-bearer-token>"
+    }
 
 PowerShell example:
 
-    $response = Invoke-RestMethod -Uri "http://127.0.0.1:8000/api/eval/token" -Method Post -ContentType "application/json" -Body '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":300}'
+    $base = "http://127.0.0.1:8000"
+
+    $response = Invoke-RestMethod `
+        -Uri "$base/api/eval/token" `
+        -Method Post `
+        -ContentType "application/json" `
+        -Body '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":300}'
+
     $token = $response.token
 
-Never commit tokens to Git.
+Configure an MCP client with the `/mcp` endpoint and the returned
+token in its Authorization header.
 
-### MCP tools
+External MCP tool execution does not require access to our LLM keys.
+
+### Available tools
 
 | Tool | Purpose |
 | --- | --- |
-| search_restaurants | Find eligible restaurants and dishes |
-| get_menu | Retrieve eligible menu dishes |
+| search_restaurants | Discover eligible restaurants and dishes |
+| get_menu | Retrieve eligible menu items |
 | add_to_cart | Add a validated dish |
-| view_cart | Retrieve current cart |
-| update_cart | Change quantity, remove, replace or clear |
-| preview_order | Generate checkout confirmation |
-| place_order | Place a confirmed order |
-| track_order | Retrieve order timeline |
-| cancel_order | Cancel an eligible order |
+| view_cart | Retrieve the current cart |
+| update_cart | Modify, replace, remove or clear cart items |
+| preview_order | Generate checkout preview and confirmation ID |
+| place_order | Place an authorized order |
+| track_order | Retrieve order status and timeline |
+| cancel_order | Cancel eligible orders |
 
-All tools have typed inputs and structured outputs.
+All tools expose typed inputs and structured outputs.
 
-### Client verification
+### Checkout security
 
-Verified with the official Python SDK using modern and legacy protocols,
-and official MCP Inspector CLI 2.20.0.
+Confirmation IDs are bound to the authenticated user, cart
+and exact checkout snapshot. They expire after five minutes.
 
-The supplied catalogue returned D2114, Mysore Masala Dosa (Regular),
-at INR 272 with a simulated 20-minute ETA under vegetarian, peanut
-exclusion and INR 300 constraints.
+External MCP clients must acquire user consent before calling
+`place_order`. Genie independently enforces conversational consent.
+
+Orders above INR 2000 require separate high-value approval.
+Independent high-value approval is not exposed as an MCP tool.
+
+Repeated valid placement requests cannot create duplicate orders.
+
+The integration uses bearer tokens, not full OAuth discovery.
+
+### MCP verification
+
+Verified using the official MCP SDK and MCP Inspector.
 
     uv run --locked python -m scripts.mcp_live_smoke
 
-On Windows, the Inspector smoke test requires Node 22.23.4 and
-Inspector 2.20.0 inside data/generated/mcp-inspector.
-
     uv run --locked python -m scripts.mcp_inspector_smoke
 
-Both scripts start a real local HTTP server and clean up temporary users.
-
-### Security boundaries
-
-MCP bearer credentials are verified on every HTTP exchange.
-User identities are never accepted as tool arguments.
-
-Checkout confirmation IDs are bound to the user, cart and checkout
-snapshot, and expire after five minutes.
-
-External MCP clients must obtain user consent before calling place_order.
-Genie will enforce this consent boundary in its own orchestration.
-
-The integration uses pre-issued bearer tokens, not full OAuth discovery.
-Public deployment requires HTTPS and appropriate host/origin configuration.
+The Inspector smoke test requires its previously configured
+Node.js and MCP Inspector environment.
 
 ## Testing
 
-    uv run --locked ruff check backend tests migrations scripts
+Backend regression:
+
+    uv run --locked ruff check backend tests scripts migrations evals
     uv run --locked pytest -q -W error
     uv run --locked alembic check
 
-Verified: 92 automated tests pass.
+Latest reported backend regression: 414 tests passed.
 
-CI uses synthetic fixtures. Live smoke tests require the supplied catalogue.
+Frontend verification:
 
-See ARCHITECTURE.md for the system design.
+    cd frontend
+    npm run lint
+    npm run typecheck
+    npm run test
+    npm run build
 
-## Genie execution foundation
+Additional live integration verification:
 
-- Persistent conversations, turns and tool events.
-- Authenticated MCP client and controlled tool execution.
-- Encrypted checkout credentials.
-- Explicit consent and independent high-value approval.
-- Trusted order placement outside the LLM tool interface.
-- Transactional recovery of interrupted operations.
+    uv run --locked python -m scripts.genie_graph_smoke
+    uv run --locked python -m scripts.genie_structured_controller_smoke
+    uv run --locked python -m scripts.frontend_gateway_smoke
 
-Live verification:
+Live browser smoke testing is available through Playwright:
 
-    uv run --locked python -m scripts.genie_mcp_smoke
+    uv run --locked python -m scripts.frontend_browser_smoke
 
-Requires the seeded catalogue and a securely configured
-GENIE_CONFIRMATION_KEY in the local .env file.
+Browser verification requires an installed supported browser.
 
-LLM orchestration, web application and intent evaluation remain
-the next implementation milestones.
+## Run evaluations
 
-## LLM providers
+With the seeded catalogue and configured provider:
 
-Genie supports Groq and Google Gemini through a common model interface.
-The current verified default is GPT-OSS 120B through Groq.
+    uv run --locked python -m evals.run
 
-Provider credentials are configured locally and excluded from Git.
+Run selected cases:
 
-The model requests tools through native function calling. Actual tool
-execution is controlled by the application and uses the authenticated
-MCP endpoint.
+    uv run --locked python -m evals.run --ids 1 2 5 6
 
-Verify the live model integration:
+The evaluator generates detailed JSON reports containing scores,
+tool evidence, latency, token usage and inference cost.
 
-    uv run --locked python -m scripts.genie_model_mcp_smoke
+## Deployment status
 
-## Genie conversational agent
+Local application and integration verification are complete.
 
-Genie supports natural-language discovery, multi-turn cart edits,
-clarification, checkout previews, explicit confirmation and tracking.
+Public deployment requires HTTPS, production database configuration,
+secure model credentials and appropriate MCP host/origin settings.
 
-Conversation events are streamed over authenticated Server-Sent Events,
-including tool starts, results, checkout previews and final responses.
-
-Live verification:
-
-    uv run --locked python -m scripts.genie_conversation_smoke
-    uv run --locked python -m scripts.genie_api_smoke
-
-The verified backend currently has 144 passing automated tests.
-Benchmark evaluation of the supplied intent dataset is still pending.
+All food orders and delivery transitions are simulated.
+No real payments or restaurant transactions are performed.

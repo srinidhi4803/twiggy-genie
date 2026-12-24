@@ -1,112 +1,299 @@
-# System Architecture
+# Twiggy Genie - System Architecture
 
-## Design
+## 1. Architectural overview
 
-Modular monolith with shared commerce services backed by PostgreSQL.
+Twiggy Genie is a modular monolith consisting of a commerce backend,
+an authenticated MCP server and a conversational web agent.
 
-    External MCP clients -> Authenticated MCP gateway
-    Genie agent (planned) -> Authenticated MCP gateway
-    Web application (planned) -> REST API
+    External MCP client
+             |
+             v
+    Authenticated MCP server <------------------+
+             |                                  |
+             v                                  |
+    Shared commerce services                    |
+             |                                  |
+    Deterministic policy enforcement            |
+             |                                  |
+             v                                  |
+         PostgreSQL                             |
+             ^                                  |
+    Persistent order worker                     |
+                                                |
+    Next.js frontend --> Genie conversation API |
+                              |                 |
+                      Intent resolution         |
+                              |                 |
+                    LangChain, when needed      |
+                              |                 |
+                   Deterministic plan compiler  |
+                              |                 |
+                      LangGraph execution ------+
 
-    MCP gateway / REST API
-            |
-    Shared domain services
-            |
-    Deterministic commerce guardrails
-            |
-    PostgreSQL <- Persistent order worker
+The two agent paths share the same authenticated commerce tools.
+External MCP clients do not depend on Genie's internal model.
 
-## Identity
+## 2. Frontend
 
-API and MCP token audiences are distinct.
-Tokens are stored as hashes and validated per request.
-All resources are scoped to the authenticated user.
+The Next.js application provides:
 
-## Catalogue and ranking
+- Authentication and preference management.
+- Persistent conversation workspace.
+- Streaming assistant responses.
+- Visible tool execution.
+- Live cart and checkout controls.
+- Order history and tracking.
+
+The server-side frontend gateway manages authenticated sessions,
+restricts exposed backend routes and forwards SSE streams.
+
+Browser-supplied bearer credentials are not trusted by the gateway.
+Sensitive authorization endpoints are excluded from browser access.
+
+## 3. Authentication and persistence
+
+API and MCP credentials use separate audiences.
+
+Tokens are hashed and validated per request, and commerce resources
+are scoped to the authenticated user.
+
+The evaluation endpoint creates independent test users with the
+requested profile and returns an MCP bearer token.
+
+PostgreSQL persists profiles, catalogue data, carts, orders,
+conversation state, execution records and consent information.
+
+## 4. Hybrid intent architecture
+
+Genie uses deterministic processing wherever possible.
+
+    User message
+         |
+    Trusted consent and contextual resolution
+         |
+    Is the intent deterministically resolvable?
+       /                            \
+     Yes                             No
+      |                               |
+      |                       LangChain semantic
+      |                         interpretation
+      |                               |
+      +---------------+---------------+
+                      |
+             Validated action plan
+                      |
+               LangGraph execution
+                      |
+                MCP tool calls
+                      |
+              Grounded response
+
+Explicit requests, contextual edits and supported conversation
+continuations can be resolved without an LLM.
+
+Unresolved semantic requests use compact structured extraction of
+customer goals, food parameters, constraints and preferences.
+
+The model does not directly authorize commerce mutations.
+
+The deterministic compiler translates interpreted goals into
+validated workflows, including composite requests.
+
+Independent authorization checks ensure that model interpretations
+cannot silently weaken required restrictions or invent authorization.
+
+## 5. Workflow orchestration
+
+LangGraph executes typed action plans with ordered dependencies.
+
+The workflow supports:
+
+- Food discovery and guided recommendations.
+- Cart additions and contextual quantity edits.
+- Selection of previously offered recommendations.
+- Checkout preview.
+- Order tracking and management where supported.
+
+A composite ordering request can become:
+
+    Discover eligible food
+             |
+    Read authoritative cart
+             |
+    Add validated item
+             |
+    Generate checkout preview
+             |
+    Wait for explicit user confirmation
+
+Plan progress and pending interactions persist in PostgreSQL.
+
+Invalid, expired or stale selections cannot be reused.
+Uncertain mutations are not automatically replayed.
+
+## 6. Catalogue and recommendations
 
 The supplied catalogue is validated before transactional ingestion.
-Diet, allergens, location, availability, budget and ETA are enforced
-before recommendation ranking.
 
-Raw restaurant descriptions are untrusted data and are excluded from
-recommendation tool results.
+Discovery applies city, restaurant availability, diet, allergen,
+budget, quantity and ETA constraints before ranking.
 
-## Cart
+Ranking supports relevant factors such as dish rating, proximity,
+price and delivery time.
 
-Cart edits are transactional and versioned.
-Composite foreign keys enforce single-restaurant cart integrity.
-Database locks protect concurrent modifications.
+Guided discovery and unavailable-food recovery share a deterministic
+recommendation policy.
 
-## Checkout
+When the requested restaurant or dish cannot be found, Genie can
+offer eligible alternatives without silently adding unrelated food.
 
-Opaque confirmation IDs expire after five minutes and bind to the
-user, cart and exact checkout snapshot.
+Raw restaurant descriptions are treated as untrusted data and
+excluded from recommendation tool results.
 
-Placement revalidates the snapshot and applicable restrictions.
-Order creation, confirmation consumption and cart clearing execute
+## 7. Budget handling
+
+Explicit request budgets take priority over saved default budgets
+when independently verified.
+
+When no request-specific budget is supplied, discovery initially
+respects the saved profile budget.
+
+If suitable food exists outside that budget, a read-only price
+quotation may be used to request temporary authorization.
+
+Temporary budget authorization is scoped to the user's cart and
+does not permanently change the saved profile budget.
+
+No quotation is fabricated when a matching dish is unavailable.
+
+Budget approval does not constitute approval to place an order.
+
+## 8. Cart integrity
+
+Cart operations are transactional and versioned.
+
+Database constraints enforce single-restaurant cart integrity,
+and locking protects concurrent modifications.
+
+The backend independently validates:
+
+- Dish availability.
+- Dietary restrictions.
+- Allergens.
+- Quantity.
+- Authorized budget.
+- Applicable request constraints.
+
+Model-generated arguments cannot bypass these rules.
+
+## 9. Checkout authorization
+
+Opaque confirmation IDs bind the authenticated user, cart version
+and exact checkout snapshot.
+
+They expire after five minutes.
+
+The trusted Genie controller handles conversational order consent.
+The model-facing intent vocabulary cannot directly authorize order
+placement.
+
+Orders above INR 2000 require an independent second confirmation.
+
+Order creation, confirmation consumption and cart clearing occur
 in one transaction.
 
-High-value orders require independent approval.
+Repeated valid requests do not create duplicate orders.
 
-## Order simulator
+External MCP clients must obtain user consent before invoking
+place_order. Independent high-value approval is not exposed as
+an MCP tool.
 
-Order state and next transition time persist in PostgreSQL.
-The worker uses row locking and SKIP LOCKED to process due orders.
-Missed transitions are recovered after downtime.
+## 10. Streaming and recovery
 
-Cancellation is permitted before preparation begins.
-Lifecycle timings are accelerated for demonstration.
+Conversation turns and tool events are persisted.
 
-## MCP
+Client-generated request identifiers deduplicate turn submissions.
 
-The official SDK provides typed schemas and Streamable HTTP.
-An ASGI gateway authenticates every HTTP exchange.
+Server-Sent Events stream the durable execution journal to the
+frontend. Sequence-based replay allows the browser to reconnect
+without repeating commerce mutations.
 
-Request-local identities are passed into shared commerce services.
-Tools execute inside isolated database transactions.
+Execution leases and cart version fencing support interrupted
+operation recovery.
 
-Independent high-value approval is not exposed as an MCP tool.
+Uncertain mutations are never automatically retried.
 
-## Remaining milestones
+## 11. Order simulation
 
-1. Persistent Genie conversation state and orchestration.
-2. LLM integration and explicit consent enforcement.
-3. Streaming web UI with live cart and tool activity.
-4. End-to-end intent evaluations and deployment.
+A persistent worker advances the simulated lifecycle:
 
-## Verification
+    PLACED
+      |
+    ACCEPTED
+      |
+    PREPARING
+      |
+    OUT_FOR_DELIVERY
+      |
+    DELIVERED
 
-- 92 automated tests
-- Live official SDK verification using both protocol generations
-- Independent official MCP Inspector verification
+Order state and the next scheduled transition persist in PostgreSQL.
 
-## Genie execution boundary
+Row locking allows the worker to safely process due orders.
+Missed transitions can recover after downtime.
 
-Genie uses the authenticated remote MCP endpoint to execute commerce
-tools. PostgreSQL persists conversational context, execution leases,
-tool events and checkout authorization.
+Cancellation is restricted to eligible states before preparation.
 
-Mutations are journaled before transmission. Order placement is
-handled exclusively by the trusted controller following explicit
-user consent.
+## 12. MCP server
 
-Interrupted operations are reconciled against committed database
-state using transactional locks and cart version fencing. Uncertain
-mutations are never automatically retried.
+The official Python MCP SDK exposes typed tools over authenticated
+Streamable HTTP.
 
-The recovery service will be integrated with the conversation API.
+The gateway authenticates every HTTP exchange and passes a trusted
+request-local identity into shared commerce services.
 
-## Conversation API and live event streaming
+The LLM, if present, does not control database identity or override
+commerce policies.
 
-The agent combines a configurable model provider, bounded tool execution,
-authoritative response rendering and persistent conversation state.
+MCP tools execute through isolated database transactions.
 
-HTTP submissions are deduplicated using client-generated request IDs.
-A background execution task is independent of the browser's SSE connection.
+## 13. Model providers
 
-The frontend subscribes to the persisted turn event journal. Event
-sequence IDs support reconnection without repeating commerce operations.
-Authorization is checked throughout the event stream.
+Genie uses a shared provider interface supporting Ollama, OpenAI,
+Groq and Gemini integrations.
 
-Expired executions are reconciled before accepting new work. Confirmed
-orders are placed by the trusted controller without another LLM call.
+The verified evaluation configuration uses local Ollama inference
+with qwen3.6:27b.
+
+LangChain manages semantic prompt execution and structured
+interpretation. LangGraph manages deterministic workflow execution.
+
+LLM inference and commerce execution remain separate.
+
+Provider credentials are configured server-side and excluded from Git.
+
+## 14. Verification and limitations
+
+The final sample evaluation achieved:
+
+- 36 of 40 tasks passed.
+- 90 percent task success.
+- Zero recorded constraint violations.
+- 2.77 average MCP tool calls.
+- 10.51 seconds average end-to-end latency.
+
+The latest reported backend regression contains 414 passing tests.
+
+Catalogue availability can prevent otherwise valid requests from
+being fulfilled. Genie must not fabricate availability, prices
+or successful orders.
+
+The measured sample results do not guarantee hidden-test performance.
+
+Preference learning and bonus features are outside the current
+frozen implementation scope.
+
+Public deployment and external production verification are the
+remaining delivery milestones.
+
+See EVALUATION.md for the detailed evaluation results.
