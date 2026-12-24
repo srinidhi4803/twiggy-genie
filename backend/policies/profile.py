@@ -35,6 +35,7 @@ def policy_for_profile(
     requested_allergens=(),
     requested_budget_paise=None,
     max_eta_minutes=None,
+    price_quote=False,
 ):
     supported = session.scalars(select(Allergen.code)).all()
 
@@ -44,10 +45,12 @@ def policy_for_profile(
         city=profile.city,
         profile_diet=profile.diet,
         profile_allergens=[item.allergen_code for item in profile.allergens],
-        profile_budget_paise=authorized_cart_budget(profile, cart),
+        profile_budget_paise=(
+            2_147_483_600 if price_quote else authorized_cart_budget(profile, cart)
+        ),
         supported_allergens=supported,
         requested_diet=requested_diet,
         requested_allergens=requested_allergens,
-        requested_budget_paise=requested_budget_paise,
+        requested_budget_paise=(None if price_quote else requested_budget_paise),
         max_eta_minutes=max_eta_minutes,
     )

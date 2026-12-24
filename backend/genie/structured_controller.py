@@ -9,6 +9,7 @@ from backend.cart.service import view_cart
 from backend.config import get_settings
 from backend.db import get_session_factory
 from backend.genie.agent_loop import AgentResult, finish_from_evidence
+from backend.genie.budget_quotes import create_budget_quote, resolve_budget_quote
 from backend.genie.budget_workflows import (
     authorize_budget_for_turn,
     requested_order_budget,
@@ -274,6 +275,32 @@ async def run_structured_workflow(
     async def persist(execution):
         await asyncio.to_thread(persist_progress, lease, execution)
 
+    if get_settings().genie_goal_compiler and context.pending_budget_quote is not None:
+        resumed, message = await asyncio.to_thread(
+            resolve_budget_quote,
+            lease,
+        )
+
+        if message is not None:
+            return AgentResult(kind="MESSAGE", text=message), None
+
+        if resumed is not None:
+            result = await run_plan(
+                resumed,
+                CommercePlanDriver(
+                    executor,
+                    recommendation_policy=True,
+                ),
+                persist,
+            )
+
+            return render_execution(result), None
+
+        request, context, cart, now, allergens = await asyncio.to_thread(
+            read_snapshot,
+            lease,
+        )
+
     resolution = resolve_turn(
         request,
         context,
@@ -516,5 +543,28 @@ async def run_structured_workflow(
         ),
         persist,
     )
+
+    if get_settings().genie_goal_compiler and authorization is not None:
+        quote = await asyncio.to_thread(
+            create_budget_quote,
+            lease,
+            result["execution"],
+        )
+
+        if quote is not None:
+            return AgentResult(
+                kind="CLARIFICATION",
+                text=(
+                    f"Your current budget is {money(quote.original_budget_paise)}. "
+                    f"I found {quote.quantity} portions of {quote.option.label} "
+                    f"for {money(quote.total_paise)}. "
+                    f"Would you like to authorize a budget of "
+                    f"INR {quote.proposed_budget} for this order? "
+                    "Reply yes to approve the budget, not to place the order."
+                ),
+                payload={
+                    "recommendation_ids": [],
+                },
+            ), usage
 
     return render_execution(result), usage

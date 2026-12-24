@@ -1,11 +1,12 @@
 from typing import Literal, Self
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 from backend.cart.schemas import CartConstraints
 from backend.catalogue.schemas import SearchFilters
-from backend.genie.plan_state import IntentExecution
+from backend.genie.intents import IntentPlan
+from backend.genie.plan_state import EntityOption, IntentExecution
 
 TurnAction = Literal[
     "MESSAGE",
@@ -69,11 +70,28 @@ class TurnRequest(BaseModel):
         return self
 
 
+class PendingBudgetQuote(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    plan: IntentPlan
+    option: EntityOption
+    quantity: int = Field(ge=1, le=100)
+    total_paise: int = Field(gt=0)
+    proposed_budget: int = Field(gt=0, le=21_474_836)
+    original_budget_paise: int = Field(gt=0)
+
+    cart_version: int = Field(ge=0)
+    profile_version: int
+    source_turn_id: UUID
+    expires_at: AwareDatetime
+
+
 class ConversationContext(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     constraints: CartConstraints | None = None
     intent_execution: IntentExecution | None = None
+    pending_budget_quote: PendingBudgetQuote | None = None
 
     last_search: SearchFilters | None = None
 

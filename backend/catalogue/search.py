@@ -115,6 +115,8 @@ def eligible_candidates(
     session: Session,
     user_id: UUID,
     filters: SearchFilters,
+    *,
+    price_quote=False,
 ):
     profile = get_user_profile(session, user_id)
 
@@ -125,6 +127,7 @@ def eligible_candidates(
         requested_allergens=filters.allergens,
         requested_budget_paise=(filters.budget * 100 if filters.budget is not None else None),
         max_eta_minutes=filters.max_eta_minutes,
+        price_quote=price_quote,
     )
 
     # Hard filtering in SQL before any recommendation ranking.
