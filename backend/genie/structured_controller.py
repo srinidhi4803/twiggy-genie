@@ -27,7 +27,12 @@ from backend.genie.chat_cart_changes import (
 )
 from backend.genie.intent_authority import authorize_semantic_plan
 from backend.genie.intent_compiler import compile_customer_intent
-from backend.genie.intent_resolver import resolve_turn
+from backend.genie.intent_resolver import IntentResolution, resolve_turn
+from backend.genie.menu_workflows import (
+    build_menu_plan,
+    prepare_named_menu,
+    render_named_menu,
+)
 from backend.genie.order_workflows import prepare_order_request
 from backend.genie.plan_actions import CommercePlanDriver
 from backend.genie.plan_graph import run_plan
@@ -192,6 +197,9 @@ def render_execution(result):
         )
 
     latest = successful[-1]
+
+    if latest.tool == "get_menu" and len(execution.plan.steps) == 1:
+        return render_named_menu(latest.outcome.data)
 
     if latest.tool == "preview_order":
         return AgentResult(
@@ -394,6 +402,40 @@ async def run_structured_workflow(
             text="There is no current checkout preview to approve.",
         ), usage
 
+    if get_settings().genie_goal_compiler and resolution.route == "SEMANTIC":
+        menu_plan, immediate, pending_menu = await asyncio.to_thread(
+            prepare_named_menu,
+            lease,
+            request.message or "",
+            profile.city,
+            cart.version,
+            now,
+            context.constraints,
+        )
+
+        if immediate is not None or menu_plan is not None:
+            previous = context.intent_execution
+
+            if previous is not None and previous.status in {
+                "WAITING_FOR_INPUT",
+                "REPLAN_REQUIRED",
+            }:
+                await persist(abandon_plan(previous))
+
+        if immediate is not None:
+            if pending_menu is not None:
+                await persist(pending_menu)
+
+            return immediate, usage
+
+        if menu_plan is not None:
+            plan = menu_plan
+            resolution = IntentResolution(
+                route="PLAN",
+                reason="named_restaurant_menu",
+                plan=plan,
+            )
+
     if resolution.route == "RELATIVE_SWAP":
         execution, immediate = await asyncio.to_thread(
             prepare_relative_swap,
@@ -425,15 +467,27 @@ async def run_structured_workflow(
         )
 
         if execution.status == "REPLAN_REQUIRED":
-            await persist(execution)
+            if (
+                execution.plan.steps[0].id == "restaurant_choice"
+                and execution.selected_option is not None
+                and execution.selected_option.entity == "restaurant"
+            ):
+                execution = IntentExecution(
+                    plan=build_menu_plan(
+                        execution.selected_option.resource_id,
+                        execution.plan.constraints,
+                    ),
+                )
+            else:
+                await persist(execution)
 
-            return AgentResult(
-                kind="MESSAGE",
-                text=(
-                    f"You selected {execution.selected_option.label}.\n"
-                    "Tell me if you would like to add it to your cart."
-                ),
-            ), usage
+                return AgentResult(
+                    kind="MESSAGE",
+                    text=(
+                        f"You selected {execution.selected_option.label}.\n"
+                        "Tell me if you would like to add it to your cart."
+                    ),
+                ), usage
 
     elif resolution.route == "SEMANTIC":
         previous = context.intent_execution
