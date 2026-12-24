@@ -71,6 +71,18 @@ DESIRE_REQUEST = re.compile(
     r"i want|i would like|i'd like|i need)\b"
 )
 
+DIRECT_FOOD_REQUEST = re.compile(r"^(?:please\s+)?(?:get me|bring me|give me)\b")
+
+MEAL_REFERENCE = re.compile(
+    r"\b(?:breakfast|lunch|dinner|snacks?|desserts?|"
+    r"meals?|food|dishes?)\b"
+)
+
+INFORMATION_REQUEST = re.compile(
+    r"\b(?:options|recommendations?|suggestions?|menu|"
+    r"list|information|details)\b"
+)
+
 CHECKOUT_REQUEST = re.compile(
     r"\b(?:prepare|review|preview|show)\s+"
     r"(?:my\s+|the\s+)?checkout\b"
@@ -99,6 +111,9 @@ def grounded(value, message):
 
 def normalize_query(food):
     if food is None or not food.query:
+        return None
+
+    if DELEGATION.fullmatch(normalize_message(food.query)):
         return None
 
     query_words = set(tokens(food.query))
@@ -242,9 +257,21 @@ def compile_customer_intent(
 
     has_food = bool(query or cuisine or restaurant or (food and food.meal_type))
 
-    implicit_order = not RECOMMENDATION_REQUEST.search(value) and (
-        bool(DESIRE_REQUEST.search(value) and has_food)
-        or bool(query and portions and value.startswith(query.casefold()))
+    direct_food_order = bool(
+        DIRECT_FOOD_REQUEST.search(value)
+        and MEAL_REFERENCE.search(value)
+        and not INFORMATION_REQUEST.search(value)
+    )
+
+    implicit_order = (
+        goal.goal != "view_menu"
+        and not RECOMMENDATION_REQUEST.search(value)
+        and not (DIRECT_FOOD_REQUEST.search(value) and INFORMATION_REQUEST.search(value))
+        and (
+            direct_food_order
+            or bool(DESIRE_REQUEST.search(value) and has_food)
+            or bool(query and portions and value.startswith(query.casefold()))
+        )
     )
 
     requested_checkout = bool(

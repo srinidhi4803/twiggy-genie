@@ -44,7 +44,9 @@ CONDITIONAL = re.compile(r"\b(?:if|unless|provided that|only when|depending on)\
 
 DELEGATION = re.compile(
     r"\b(?:choose|pick|select)\s+(?:the\s+best\s+)?for me\b"
-    r"|\b(?:whatever you recommend|anything you recommend)\b"
+    r"|\b(?:whatever|anything|something)\s+"
+    r"(?:you|they|the chef|the restaurant)\s+"
+    r"(?:recommend|suggest|choose|pick)\b"
 )
 
 DIET_PATTERN = re.compile(
