@@ -665,3 +665,220 @@ def test_mcp_exact_restaurant_and_nearest_ranking(client, catalogue):
 
     assert closed["requested_restaurant_status"] == "closed"
     assert closed["restaurants"] == []
+
+
+def test_authorized_order_budget_lifecycle(client, catalogue):
+    import asyncio
+    from types import SimpleNamespace
+
+    from cryptography.fernet import Fernet
+
+    from backend.genie.budget_workflows import authorize_budget_for_turn
+    from backend.genie.consent import apply_user_consent, record_preview
+    from backend.genie.dispatch import execute_authorized_checkout
+    from backend.genie.schemas import TurnRequest
+    from backend.genie.state import begin_turn, create_conversation, finish_turn
+    from backend.orders.schemas import PreviewOrderResponse
+
+    token = token_for(
+        client,
+        catalogue,
+        budget=400,
+        allergens=["peanut"],
+    )
+
+    other_token = token_for(client, catalogue, budget=400)
+
+    # An MCP caller cannot independently increase the budget.
+    rejected(
+        client,
+        token,
+        "add_to_cart",
+        {
+            "dish_id": catalogue["safe"],
+            "quantity": 20,
+            "constraints": {"budget": 3000},
+        },
+        "BUDGET_EXCEEDED",
+    )
+
+    print("PASS: Unauthorized budget increase blocked")
+
+    with get_session_factory().begin() as session:
+        user_id = authenticate_token(session, token, "mcp").user_id
+        conversation_id = create_conversation(session, user_id).id
+
+    def start(message):
+        with get_session_factory().begin() as session:
+            return begin_turn(
+                session,
+                user_id,
+                conversation_id,
+                TurnRequest(
+                    client_request_id=uuid4(),
+                    message=message,
+                ),
+            ).lease
+
+    def finish(lease, message):
+        with get_session_factory().begin() as session:
+            finish_turn(
+                session,
+                lease,
+                assistant_message=message,
+            )
+
+    original = success(client, token, "view_cart")
+
+    lease = start("Set order budget to INR 3000")
+
+    updated = authorize_budget_for_turn(
+        lease,
+        original["version"],
+    )
+
+    assert updated.budget_paise == 300000
+
+    finish(lease, "Order budget authorized.")
+
+    assert success(client, other_token, "view_cart")["budget_paise"] == 40000
+
+    with get_session_factory().begin() as session:
+        profile = session.get(UserProfile, user_id)
+        assert profile.default_budget_paise == 40000
+
+    print("PASS: Explicit authorization preserves saved profile and user isolation")
+
+    matches = success(
+        client,
+        token,
+        "search_restaurants",
+        {
+            "query": "Paneer Bowl",
+            "quantity": 20,
+            "budget": 3000,
+        },
+    )
+
+    assert matches["matching_dish_count"] > 0
+
+    rejected(
+        client,
+        token,
+        "add_to_cart",
+        {"dish_id": catalogue["peanut"]},
+        "ALLERGEN_CONFLICT",
+    )
+
+    rejected(
+        client,
+        token,
+        "add_to_cart",
+        {"dish_id": catalogue["nonveg"]},
+        "DIET_CONFLICT",
+    )
+
+    cart = success(
+        client,
+        token,
+        "add_to_cart",
+        {
+            "dish_id": catalogue["safe"],
+            "quantity": 20,
+        },
+    )
+
+    assert cart["total_paise"] == 250000
+    assert cart["budget_paise"] == 300000
+
+    print("PASS: Approved budget allows eligible dishes but preserves food restrictions")
+
+    preview_lease = start("Checkout")
+
+    preview = PreviewOrderResponse.model_validate(success(client, token, "preview_order"))
+
+    assert preview.requires_additional_approval
+
+    cipher = Fernet(Fernet.generate_key())
+
+    with get_session_factory().begin() as session:
+        pending = record_preview(
+            session,
+            preview_lease,
+            preview,
+            cipher=cipher,
+        )
+
+    finish(preview_lease, "Please review your order.")
+
+    first = start("yes")
+
+    with get_session_factory().begin() as session:
+        decision = apply_user_consent(session, first)
+
+        assert decision.status == "AWAITING_HIGH_VALUE_CONFIRMATION"
+
+        count = session.scalar(
+            select(func.count()).select_from(Order).where(Order.user_id == user_id)
+        )
+
+        assert count == 0
+
+    rejected(
+        client,
+        token,
+        "place_order",
+        {"confirmation_id": preview.confirmation_id},
+        "HIGH_VALUE_APPROVAL_REQUIRED",
+    )
+
+    finish(first, "Confirm the high-value order again.")
+
+    print("PASS: First order confirmation cannot place a high-value order")
+
+    second = start("yes")
+
+    with get_session_factory().begin() as session:
+        decision = apply_user_consent(session, second)
+        assert decision.status == "AUTHORIZED"
+
+    class MCPClient:
+        async def call_tool(self, name, arguments):
+            return SimpleNamespace(
+                is_error=False,
+                structured_content=success(
+                    client,
+                    token,
+                    name,
+                    arguments,
+                ),
+            )
+
+    placed = asyncio.run(
+        execute_authorized_checkout(
+            second,
+            MCPClient(),
+            pending.checkout_id,
+            cipher=cipher,
+        )
+    )
+
+    assert placed.ok
+
+    finish(second, "Order placed.")
+
+    with get_session_factory().begin() as session:
+        count = session.scalar(
+            select(func.count()).select_from(Order).where(Order.user_id == user_id)
+        )
+
+        assert count == 1
+
+    print("PASS: Second confirmation placed exactly one order through MCP")
+
+    empty = success(client, token, "view_cart")
+
+    assert not empty["items"]
+    assert empty["budget_paise"] == 40000
+
+    print("PASS: Temporary budget authorization removed after order placement")

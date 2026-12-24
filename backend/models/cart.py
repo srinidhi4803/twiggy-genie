@@ -27,6 +27,14 @@ class Cart(Base):
         UniqueConstraint("id", "restaurant_id", name="uq_cart_id_restaurant"),
         CheckConstraint("version >= 1", name="ck_cart_version"),
         CheckConstraint(
+            "(approved_budget_paise IS NULL AND "
+            "approved_budget_profile_version IS NULL) OR "
+            "(approved_budget_paise IS NOT NULL AND "
+            "approved_budget_paise > 0 AND "
+            "approved_budget_profile_version IS NOT NULL)",
+            name="ck_cart_approved_budget",
+        ),
+        CheckConstraint(
             """
             requested_diet IS NULL
             OR requested_diet IN ('veg', 'jain', 'eggetarian', 'nonveg')
@@ -59,6 +67,9 @@ class Cart(Base):
     requested_diet: Mapped[str | None] = mapped_column(String(16))
 
     requested_budget_paise: Mapped[int | None] = mapped_column(Integer)
+
+    approved_budget_paise: Mapped[int | None] = mapped_column(Integer)
+    approved_budget_profile_version: Mapped[int | None] = mapped_column(Integer)
 
     max_eta_minutes: Mapped[int | None] = mapped_column(Integer)
 

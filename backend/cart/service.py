@@ -23,7 +23,7 @@ from backend.policies.constraints import (
     requires_additional_approval,
 )
 from backend.policies.eta import delivery_eta_minutes
-from backend.policies.profile import policy_for_profile
+from backend.policies.profile import authorized_cart_budget, policy_for_profile
 
 MAX_CART_QUANTITY = 100
 
@@ -155,7 +155,7 @@ def evaluate_state(
     session.execute(text("SELECT pg_advisory_xact_lock_shared(4102026)"))
 
     budget = tighter_limit(
-        profile.default_budget_paise,
+        authorized_cart_budget(profile, cart),
         restrictions.budget_paise,
     )
 
@@ -314,6 +314,10 @@ def save_state(
     cart.requested_budget_paise = restrictions.budget_paise
     cart.max_eta_minutes = restrictions.max_eta_minutes
 
+    if not state:
+        cart.approved_budget_paise = None
+        cart.approved_budget_profile_version = None
+
     if not created:
         cart.version += 1
 
@@ -346,6 +350,43 @@ def save_state(
         )
 
     return result.model_copy(update={"cart_id": cart.id, "version": cart.version})
+
+
+def authorize_order_budget(
+    session: Session,
+    user_id: UUID,
+    budget: int,
+    expected_version: int,
+) -> CartView:
+    """Internal trusted authorization, never exposed as an MCP tool."""
+
+    if isinstance(budget, bool) or not 1 <= budget <= 21_474_836:
+        raise PolicyViolation("INVALID_BUDGET", "Invalid order budget")
+
+    profile = lock_profile(session, user_id)
+    cart, created = lock_cart(session, user_id, create=True)
+
+    check_version(cart, created, expected_version)
+
+    cart.approved_budget_paise = budget * 100
+    cart.approved_budget_profile_version = profile.version
+
+    # Replace the monetary limit only. All other constraints remain.
+    cart.requested_budget_paise = budget * 100
+
+    if not created:
+        cart.version += 1
+
+    session.flush()
+
+    return evaluate_state(
+        session,
+        profile,
+        cart,
+        read_cart_state(session, cart),
+        read_restrictions(session, cart),
+        strict=False,
+    )
 
 
 def add_to_cart(
@@ -424,6 +465,8 @@ def update_cart(
 
     if not state:
         restrictions = Restrictions()
+        cart.approved_budget_paise = None
+        cart.approved_budget_profile_version = None
 
     result = evaluate_state(session, profile, cart, state, restrictions, strict=strict)
 

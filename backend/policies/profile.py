@@ -3,7 +3,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from backend.models import Allergen, UserProfile
+from backend.models import Allergen, Cart, UserProfile
 from backend.policies.constraints import PolicyViolation, build_policy
 
 
@@ -14,6 +14,17 @@ def get_user_profile(session: Session, user_id: UUID) -> UserProfile:
         raise PolicyViolation("PROFILE_NOT_FOUND", "User profile not found")
 
     return profile
+
+
+def authorized_cart_budget(profile, cart):
+    if (
+        cart is not None
+        and cart.approved_budget_paise is not None
+        and cart.approved_budget_profile_version == profile.version
+    ):
+        return cart.approved_budget_paise
+
+    return profile.default_budget_paise
 
 
 def policy_for_profile(
@@ -27,11 +38,13 @@ def policy_for_profile(
 ):
     supported = session.scalars(select(Allergen.code)).all()
 
+    cart = session.scalar(select(Cart).where(Cart.user_id == profile.user_id))
+
     return build_policy(
         city=profile.city,
         profile_diet=profile.diet,
         profile_allergens=[item.allergen_code for item in profile.allergens],
-        profile_budget_paise=profile.default_budget_paise,
+        profile_budget_paise=authorized_cart_budget(profile, cart),
         supported_allergens=supported,
         requested_diet=requested_diet,
         requested_allergens=requested_allergens,

@@ -9,6 +9,10 @@ from backend.cart.service import view_cart
 from backend.config import get_settings
 from backend.db import get_session_factory
 from backend.genie.agent_loop import AgentResult, finish_from_evidence
+from backend.genie.budget_workflows import (
+    authorize_budget_for_turn,
+    requested_order_budget,
+)
 from backend.genie.cart_workflows import prepare_relative_swap
 from backend.genie.intent_authority import authorize_semantic_plan
 from backend.genie.intent_compiler import compile_customer_intent
@@ -294,6 +298,27 @@ async def run_structured_workflow(
             text="Those options are stale or unavailable. What would you like to find now?",
         ), usage
 
+    if (
+        get_settings().genie_goal_compiler
+        and request.action == "MESSAGE"
+        and requested_order_budget(request.message) is not None
+    ):
+        updated = await asyncio.to_thread(
+            authorize_budget_for_turn,
+            lease,
+            cart.version,
+        )
+
+        return AgentResult(
+            kind="MESSAGE",
+            text=(
+                f"Your budget for this order is now "
+                f"{money(updated.budget_paise)}. "
+                "Your saved default budget is unchanged. "
+                "No order has been placed."
+            ),
+        ), None
+
     if resolution.route == "TRUSTED_CHECKOUT":
         return AgentResult(
             kind="CLARIFICATION",
@@ -395,7 +420,7 @@ async def run_structured_workflow(
             authorization = compile_customer_intent(
                 request.message,
                 interpretation.intent,
-                profile,
+                profile.model_copy(update={"budget": cart.budget_paise // 100}),
                 context.constraints,
                 allergens,
             )
