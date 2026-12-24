@@ -22,6 +22,9 @@ const rules: Rule[] = [
   { method: "GET", pattern: /^cart$/ },
   { method: "POST", pattern: /^cart\/items$/ },
   { method: "PATCH", pattern: /^cart$/ },
+  { method: "POST", pattern: /^cart\/change\/recommendation$/ },
+  { method: "POST", pattern: /^cart\/change$/ },
+  { method: "POST", pattern: /^cart\/change\/approve$/ },
 
   { method: "POST", pattern: /^catalogue\/search$/ },
 

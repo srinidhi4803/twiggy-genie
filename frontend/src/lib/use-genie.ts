@@ -15,6 +15,8 @@ import {
   checkoutPreviewSchema,
   toolCompletedSchema,
   type Cart,
+  type CartBudgetQuote,
+  type BudgetApprovalChoice,
   type Conversation,
   type GenieEvent,
   type Turn,
@@ -39,6 +41,8 @@ export function useGenie() {
   const [turns, setTurns] = useState<Turn[]>([]);
   const [events, setEvents] = useState<Record<string, GenieEvent[]>>({});
   const [cart, setCart] = useState<Cart | null>(null);
+  const [budgetQuote, setBudgetQuote] =
+    useState<CartBudgetQuote | null>(null);
   const [workspace, setWorkspace] = useState<Workspace | null>(null);
   const [pending, setPending] = useState<PendingSubmission | null>(null);
   const [loading, setLoading] = useState(true);
@@ -349,6 +353,7 @@ export function useGenie() {
     turns,
     events,
     cart,
+    budgetQuote,
     workspace,
     pending,
     loading,
@@ -391,18 +396,82 @@ export function useGenie() {
 
     updateQuantity: (dishId: string, quantity: number) =>
       run(async (signal) => {
-        if (!cart) return;
+        if (!cart || budgetQuote) return;
+
+        const item = cart.items.find(
+          (line) => line.dish_id === dishId,
+        );
+
+        if (!item || quantity === item.quantity) return;
 
         try {
-          setCart(await genieApi.updateQuantity(
-            dishId,
-            quantity,
-            cart.version,
-          ));
+          if (quantity > item.quantity) {
+            const result = await genieApi.requestCartChange(
+              "set_quantity",
+              dishId,
+              quantity,
+              cart.version,
+            );
+
+            if (result.status === "budget_required") {
+              setBudgetQuote(result.quote);
+            } else {
+              setCart(result.cart);
+            }
+          } else {
+            setCart(await genieApi.updateQuantity(
+              dishId,
+              quantity,
+              cart.version,
+            ));
+          }
         } finally {
           await refresh(signal);
         }
       }),
+
+    addRecommendation: (
+      turnId: string,
+      searchCallId: string,
+      dishId: string,
+    ) =>
+      run(async (signal) => {
+        if (!cart || budgetQuote) return;
+
+        try {
+          const result = await genieApi.addRecommendation(
+            turnId,
+            searchCallId,
+            dishId,
+            cart.version,
+          );
+
+          if (result.status === "budget_required") {
+            setBudgetQuote(result.quote);
+          } else {
+            setCart(result.cart);
+          }
+        } finally {
+          await refresh(signal);
+        }
+      }),
+
+    approveBudget: (choice: BudgetApprovalChoice) =>
+      run(async (signal) => {
+        if (!budgetQuote) return;
+
+        try {
+          setCart(await genieApi.approveCartChange(
+            budgetQuote.approval_token,
+            choice,
+          ));
+        } finally {
+          setBudgetQuote(null);
+          await refresh(signal);
+        }
+      }),
+
+    declineBudget: () => setBudgetQuote(null),
 
     clearCart: () => run(async (signal) => {
       if (!cart) return;

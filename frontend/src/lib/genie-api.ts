@@ -5,6 +5,8 @@ import { apiRequest } from "./api";
 import {
   acceptedSchema,
   cartSchema,
+  cartChangeResponseSchema,
+  type BudgetApprovalChoice,
   conversationSchema,
   historySchema,
   orderSchema,
@@ -76,6 +78,65 @@ export const genieApi = {
       `${base}/cart`,
       cartSchema,
       { signal },
+    );
+  },
+
+  requestCartChange(
+    operation: "add" | "set_quantity",
+    dishId: string,
+    quantity: number,
+    expectedVersion: number,
+  ) {
+    return apiRequest(
+      `${base}/cart/change`,
+      cartChangeResponseSchema,
+      {
+        method: "POST",
+        body: {
+          operation,
+          dish_id: dishId,
+          quantity,
+          expected_version: expectedVersion,
+        },
+      },
+    );
+  },
+
+  addRecommendation(
+    turnId: string,
+    searchCallId: string,
+    dishId: string,
+    expectedVersion: number,
+  ) {
+    return apiRequest(
+      `${base}/cart/change/recommendation`,
+      cartChangeResponseSchema,
+      {
+        method: "POST",
+        body: {
+          turn_id: turnId,
+          search_call_id: searchCallId,
+          dish_id: dishId,
+          expected_version: expectedVersion,
+        },
+      },
+    );
+  },
+
+  approveCartChange(
+    approvalToken: string,
+    choice: BudgetApprovalChoice,
+  ) {
+    return apiRequest(
+      `${base}/cart/change/approve`,
+      cartSchema,
+      {
+        method: "POST",
+        body: {
+          approval_token: approvalToken,
+          choice,
+        },
+      },
     );
   },
 

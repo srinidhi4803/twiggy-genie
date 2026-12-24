@@ -94,7 +94,11 @@ export function ChatTurn({
   events: GenieEvent[];
   disabled: boolean;
   onLoadActivity: () => void;
-  onSelectDish: (message: string) => void;
+  onSelectDish: (
+    turnId: string,
+    searchCallId: string,
+    dishId: string,
+  ) => void;
 }) {
   const activity = activityFromEvents(events);
 
@@ -114,6 +118,11 @@ export function ChatTurn({
       event.event_type === "tool_completed" &&
       event.payload.name === "search_restaurants",
   );
+
+  const searchCallId =
+    typeof search?.payload.call_id === "string"
+      ? search.payload.call_id
+      : null;
 
   const recommendations = searchResultSchema.safeParse(
     search?.payload.result,
@@ -215,12 +224,18 @@ export function ChatTurn({
                   <span>{dish.eta_minutes} min</span>
                 </div>
                 <button
-                  disabled={disabled}
-                  onClick={() => onSelectDish(
-                    `Add one ${dish.name} (dish ID ${dish.id}) from ${restaurant.name} to my cart.`,
-                  )}
+                  disabled={
+                    disabled ||
+                    turn.status !== "COMPLETED" ||
+                    !searchCallId
+                  }
+                  onClick={() => {
+                    if (searchCallId) {
+                      onSelectDish(turn.id, searchCallId, dish.id);
+                    }
+                  }}
                 >
-                  Add with Genie
+                  Add to cart
                 </button>
               </div>
             ))}

@@ -53,12 +53,14 @@ export function GenieWorkspace({
 
   const running = genie.workspace?.running_turn;
 
-  const disabled =
+  const approvalDisabled =
     genie.loading ||
     genie.busy ||
     !!genie.pending ||
     !!running ||
     signingOut;
+
+  const disabled = approvalDisabled || !!genie.budgetQuote;
 
   useEffect(() => {
     bottom.current?.scrollIntoView({
@@ -170,6 +172,49 @@ export function GenieWorkspace({
         </button>
       </nav>
 
+
+      {(genie.error || accountError) && (
+        <div className="workspace-error" role="alert">
+          {genie.error || accountError}
+        </div>
+      )}
+
+      {genie.budgetQuote && (
+        <div className="workspace-warning" role="alert">
+          <strong>This exceeds your current budget.</strong>
+          <p>
+            Authorized budget: {formatMoney(genie.budgetQuote.original_budget_paise)}
+          </p>
+          <p>
+            New cart total: {formatMoney(genie.budgetQuote.proposed_total_paise)}
+          </p>
+          <p>Would you like to continue?</p>
+
+          <button
+            disabled={approvalDisabled}
+            onClick={() => void genie.approveBudget("exact")}
+          >
+            Yes, approve this total
+          </button>
+
+          {genie.budgetQuote.allow_up_to_2000 && (
+            <button
+              disabled={approvalDisabled}
+              onClick={() => void genie.approveBudget("up_to_2000")}
+            >
+              Approve additions up to INR 2,000
+            </button>
+          )}
+
+          <button
+            disabled={approvalDisabled}
+            onClick={genie.declineBudget}
+          >
+            No, keep my cart unchanged
+          </button>
+        </div>
+      )}
+
       <div className={`workspace-grid mobile-${mobilePanel}`}>
         <aside className="history-panel">
           <button
@@ -194,7 +239,7 @@ export function GenieWorkspace({
                     ? "history-active"
                     : ""
                 }
-                disabled={genie.busy || !!genie.pending || !!running}
+                disabled={disabled}
                 onClick={() => {
                   void genie.selectConversation(conversation.id);
                   setMobilePanel("chat");
@@ -234,11 +279,6 @@ export function GenieWorkspace({
             </button>
           </div>
 
-          {(genie.error || accountError) && (
-            <div className="workspace-error" role="alert">
-              {genie.error || accountError}
-            </div>
-          )}
 
           {genie.pending && (
             <div className="workspace-warning" role="status">
@@ -294,7 +334,14 @@ export function GenieWorkspace({
                   events={genie.events[turn.id] ?? []}
                   disabled={disabled}
                   onLoadActivity={() => void genie.loadActivity(turn)}
-                  onSelectDish={send}
+                  onSelectDish={(turnId, searchCallId, dishId) => {
+                    setMobilePanel("cart");
+                    void genie.addRecommendation(
+                      turnId,
+                      searchCallId,
+                      dishId,
+                    );
+                  }}
                 />
               ))
             )}

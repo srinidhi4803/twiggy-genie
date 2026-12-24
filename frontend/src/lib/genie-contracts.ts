@@ -79,6 +79,28 @@ export const cartSchema = z.object({
   })),
 });
 
+
+export const cartBudgetQuoteSchema = z.object({
+  approval_token: z.string(),
+  original_budget_paise: money,
+  proposed_total_paise: money,
+  allow_up_to_2000: z.boolean(),
+});
+
+export const cartChangeResponseSchema = z.discriminatedUnion("status", [
+  z.object({
+    status: z.literal("updated"),
+    cart: cartSchema,
+  }),
+  z.object({
+    status: z.literal("budget_required"),
+    quote: cartBudgetQuoteSchema,
+  }),
+]);
+
+export type CartBudgetQuote = z.infer<typeof cartBudgetQuoteSchema>;
+export type BudgetApprovalChoice = "exact" | "up_to_2000";
+
 export const orderSchema = z.object({
   order_id: uuid,
   restaurant_id: z.string(),
