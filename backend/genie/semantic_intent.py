@@ -13,7 +13,11 @@ from backend.genie.intents import Contract, Money, Quantity
 from backend.genie.mcp_client import ToolSpec
 from backend.genie.providers.base import ModelError
 from backend.genie.providers.factory import open_model_session
-from backend.genie.providers.schema import provider_schema
+from backend.genie.providers.schema import (
+    GROQ_STRICT_JSON_MODELS,
+    provider_schema,
+    strict_provider_schema,
+)
 from backend.genie.schemas import UsageMetrics
 from backend.genie.semantic_interpreter import SemanticRequest
 
@@ -163,10 +167,19 @@ The application decides which tools and workflows to execute.
 
 async def interpret_intent(request: SemanticRequest, *, model_factory=None):
     settings = get_settings()
-    structured = settings.genie_model_provider == "ollama"
+    groq_structured = (
+        settings.genie_model_provider == "groq"
+        and settings.genie_model_name in GROQ_STRICT_JSON_MODELS
+    )
+
+    structured = settings.genie_model_provider == "ollama" or groq_structured
     factory = model_factory or open_model_session
 
-    schema = provider_schema(SemanticIntent.model_json_schema())
+    schema = (
+        strict_provider_schema(SemanticIntent.model_json_schema())
+        if groq_structured
+        else provider_schema(SemanticIntent.model_json_schema())
+    )
 
     specification = ToolSpec(
         name="submit_customer_intent",
@@ -175,7 +188,8 @@ async def interpret_intent(request: SemanticRequest, *, model_factory=None):
     )
 
     instructions = SYSTEM_PROMPT + (
-        "\nReturn one JSON object matching the schema."
+        "\nReturn one JSON object matching the schema. "
+        "Use unspecified for selection when no selection was requested."
         if structured
         else "\nCall submit_customer_intent exactly once."
     )
@@ -201,12 +215,13 @@ async def interpret_intent(request: SemanticRequest, *, model_factory=None):
 
         if structured:
             options["tools"] = []
-            options["reasoning_effort"] = "none"
+            options["reasoning_effort"] = "low" if groq_structured else "none"
             options["response_format"] = {
                 "type": "json_schema",
                 "json_schema": {
                     "name": "customer_intent",
                     "schema": schema,
+                    **({"strict": True} if groq_structured else {}),
                 },
             }
 

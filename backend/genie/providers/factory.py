@@ -12,6 +12,7 @@ from backend.genie.providers.gemini import (
     open_model_session as open_gemini_session,
 )
 from backend.genie.providers.groq import GroqModelSession
+from backend.genie.providers.schema import GROQ_STRICT_JSON_MODELS
 
 
 @asynccontextmanager
@@ -25,12 +26,17 @@ async def open_model_session(
 ):
     settings = get_settings()
 
+    supports_structured_output = settings.genie_model_provider == "ollama" or (
+        settings.genie_model_provider == "groq"
+        and settings.genie_model_name in GROQ_STRICT_JSON_MODELS
+    )
+
     if (
         response_format is not None or reasoning_effort is not None
-    ) and settings.genie_model_provider != "ollama":
+    ) and not supports_structured_output:
         raise ModelError(
             "UNSUPPORTED_MODEL_OPTION",
-            "These structured-output options are enabled only for Ollama",
+            "Structured output is unavailable for the configured model",
         )
 
     if settings.genie_model_provider == "gemini":
@@ -59,6 +65,8 @@ async def open_model_session(
                 system_prompt=system_prompt,
                 user_prompt=user_prompt,
                 tools=tools,
+                response_format=response_format,
+                reasoning_effort=reasoning_effort,
             )
 
     elif settings.genie_model_provider in {"ollama", "openai"}:
