@@ -35,7 +35,7 @@ class IntentConstraints(CartConstraints):
     spice_min: int | None = Field(default=None, strict=True, ge=0, le=5)
     spice_max: int | None = Field(default=None, strict=True, ge=0, le=5)
     min_rating: float | None = Field(default=None, ge=0, le=5)
-    ranking: Literal["relevance", "nearest", "rating", "price", "eta"] = "relevance"
+    ranking: Literal["relevance", "nearest", "rating", "price", "eta", "personalized"] = "relevance"
 
     @model_validator(mode="after")
     def validate_spice_range(self) -> Self:

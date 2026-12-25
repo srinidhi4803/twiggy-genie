@@ -1,6 +1,8 @@
 from collections.abc import Iterable
 from dataclasses import dataclass
 
+from backend.input_normalization import normalize_allergen, normalize_diet
+
 DIET_COMPATIBILITY = {
     "veg": frozenset({"veg"}),
     "jain": frozenset({"veg"}),
@@ -40,12 +42,21 @@ def build_policy(
     requested_budget_paise: int | None = None,
     max_eta_minutes: int | None = None,
 ) -> EffectivePolicy:
+    profile_diet = normalize_diet(profile_diet)
+    requested_diet = normalize_diet(requested_diet)
+    if profile_diet not in DIET_COMPATIBILITY or (
+        requested_diet is not None and requested_diet not in DIET_COMPATIBILITY
+    ):
+        raise PolicyViolation("UNSUPPORTED_DIET", "Dietary restriction is not supported")
+
     allowed = DIET_COMPATIBILITY[profile_diet]
 
     if requested_diet is not None:
         allowed = allowed & DIET_COMPATIBILITY[requested_diet]
 
-    excluded = frozenset(profile_allergens) | frozenset(requested_allergens)
+    excluded = frozenset(normalize_allergen(code) for code in profile_allergens) | frozenset(
+        normalize_allergen(code) for code in requested_allergens
+    )
 
     unsupported = excluded - frozenset(supported_allergens)
 

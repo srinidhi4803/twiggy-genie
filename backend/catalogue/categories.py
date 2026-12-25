@@ -1,7 +1,32 @@
 import re
-from typing import Literal
+from typing import Annotated, Literal
 
-MealType = Literal["breakfast", "lunch", "dinner", "snack", "dessert"]
+from pydantic import BeforeValidator
+
+from backend.input_normalization import label_key
+
+MEAL_SPELLING_ALIASES = {
+    "breakfest": "breakfast",
+    "breakfasst": "breakfast",
+    "dinnner": "dinner",
+    "desssert": "dessert",
+    "snaks": "snack",
+}
+
+
+def normalize_meal_type(value):
+    if not isinstance(value, str):
+        return value
+    key = label_key(value).replace("_", " ")
+    if key in {"desert", "diner", "break fast"}:
+        return {"desert": "dessert", "diner": "dinner", "break fast": "breakfast"}[key]
+    return CATEGORY_ALIASES.get(key, MEAL_SPELLING_ALIASES.get(key, key))
+
+
+MealType = Annotated[
+    Literal["breakfast", "lunch", "dinner", "snack", "dessert"],
+    BeforeValidator(normalize_meal_type),
+]
 
 BREAKFAST = frozenset(
     {

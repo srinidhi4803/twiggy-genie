@@ -8,8 +8,8 @@ from pathlib import Path
 import httpx2
 
 from scripts.mcp_live_smoke import (
-    EXPECTED_TOOLS,
     cleanup_test_users,
+    expected_tools,
     issue_test_token,
     run_live_verification,
 )
@@ -117,9 +117,9 @@ async def verify_inspector(base_url):
 
         names = {tool["name"] for tool in discover["tools"]}
 
-        assert names == EXPECTED_TOOLS
+        assert names == expected_tools()
 
-        print("PASS: Official MCP Inspector discovered all nine tools")
+        print(f"PASS: Official MCP Inspector discovered all {len(names)} enabled tools")
         print("Tools:", ", ".join(sorted(names)))
 
         cart_result = await asyncio.to_thread(

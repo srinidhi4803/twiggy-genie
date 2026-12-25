@@ -14,7 +14,7 @@ def recommendation_pool(arguments):
     arguments["limit"] = NEARBY_RESTAURANT_POOL
     arguments["dishes_per_restaurant"] = DISHES_PER_RESTAURANT
 
-    if arguments.get("sort") not in {"price", "eta"}:
+    if arguments.get("sort") not in {"price", "eta", "personalized"}:
         arguments["sort"] = "nearest"
 
     return arguments
@@ -24,6 +24,13 @@ def rank_recommendations(result, requested_sort):
     """Rank only authoritative, already eligible catalogue results."""
 
     candidates = [(match, dish) for match in result.restaurants for dish in match.matching_dishes]
+
+    personalization = result.personalization if requested_sort == "personalized" else None
+    preferences = (
+        {entry.dish_id: entry for entry in personalization.ranked_dishes}
+        if personalization is not None
+        else {}
+    )
 
     def ranking_key(candidate):
         match, dish = candidate
@@ -38,6 +45,12 @@ def rank_recommendations(result, requested_sort):
             dish.line_total_paise,
             dish.id,
         )
+
+        if requested_sort == "personalized" and dish.id in preferences:
+            return (0, preferences[dish.id].rank, *quality)
+
+        if requested_sort == "personalized":
+            return (1, 0, *quality)
 
         if requested_sort == "price":
             return (dish.line_total_paise, *quality)
@@ -60,6 +73,16 @@ def rank_recommendations(result, requested_sort):
 
         distance_label = f" - {match.distance_km:.1f} km" if match.distance_km is not None else ""
 
+        reason_label = ""
+        if personalization is not None:
+            preference = preferences.get(dish.id)
+            if preference is not None and preference.reasons:
+                reason_label = f" - {preference.reasons[0]}"
+            elif personalization.status == "no_history":
+                reason_label = " - No delivered history yet"
+            elif personalization.status == "no_matching_history":
+                reason_label = " - No matching history"
+
         options.append(
             EntityOption(
                 entity="dish",
@@ -71,7 +94,8 @@ def rank_recommendations(result, requested_sort):
                     f" - {dish.rating:.1f}/5 rating"
                     f" - {dish.eta_minutes} min"
                     f"{distance_label}"
-                )[:200],
+                )[: 200 - len(reason_label)]
+                + reason_label,
             )
         )
 

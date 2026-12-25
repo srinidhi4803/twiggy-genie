@@ -354,3 +354,25 @@ def test_model_cannot_tighten_explicit_budget():
     )
 
     assert not result.ok
+
+
+def test_rc6a_misspelled_allergy_is_restored():
+    result = authorize("Order one meal WITHOUT PEENUTS and GLUTTEN", proposal())
+    assert result.ok, result.question
+    assert set(result.plan.constraints.allergens) == {"peanut", "gluten", "tree_nut"}
+
+
+def test_rc6a_known_plus_unknown_allergy_requires_clarification():
+    result = authorize("Order one meal without PEENUTS and SESAME", proposal())
+    assert not result.ok
+
+
+def test_rc8a_model_cannot_enable_history_ranking_on_an_ordinary_request():
+    plan = with_constraints(
+        plan_constraints={"ranking": "personalized"},
+        step_constraints={"ranking": "personalized"},
+    )
+    result = authorize("Order one meal, choose for me.", plan)
+    assert result.ok, result.question
+    assert result.plan.constraints.ranking == "relevance"
+    assert result.plan.steps[0].action.constraints.ranking == "relevance"

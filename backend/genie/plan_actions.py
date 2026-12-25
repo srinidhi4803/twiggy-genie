@@ -579,7 +579,15 @@ class CommercePlanDriver:
                 )
 
             elif not remaining:
-                question = "Here are the best matching nearby options."
+                constraints = execution.current_step.action.constraints
+                if execution.plan.constraints.ranking == "personalized" or (
+                    constraints is not None and constraints.ranking == "personalized"
+                ):
+                    question = (
+                        "Here are eligible recommendations, ranked by your history when available."
+                    )
+                else:
+                    question = "Here are the best matching nearby options."
 
         return PendingInteraction(
             kind="choice",

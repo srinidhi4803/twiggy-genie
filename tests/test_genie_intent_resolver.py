@@ -610,3 +610,17 @@ def test_ambiguous_quantity_does_not_preview():
 
     assert len(result.plan.steps) == 1
     assert result.plan.steps[0].action.kind == "conversation.clarify"
+
+
+def test_rc8a_personalized_recommendation_is_read_only_without_model():
+    context = ConversationContext(constraints={"diet": "veg", "allergens": ["egg"], "budget": 350})
+    result = resolve("Recommend food based on my order history.", context)
+    assert result.route == "PLAN"
+    assert len(result.plan.steps) == 1
+    action = result.plan.steps[0].action
+    assert action.kind == "discovery.recommend"
+    assert action.constraints.ranking == "personalized"
+    assert action.constraints.budget == 350
+    assert action.constraints.allergens == ["egg"]
+    assert resolve("Something nice please.").route == "SEMANTIC"
+    assert resolve("Don't use my order history.").route == "SEMANTIC"

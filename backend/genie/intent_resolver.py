@@ -716,6 +716,28 @@ def resolve_turn(
             "possible_explicit_consent",
         )
 
+    # Explicit read-only requests, never auto-add or checkout.
+    if message.removeprefix("please ") in {
+        "personalized recommendations",
+        "personalised recommendations",
+        "show me personalized recommendations",
+        "show me personalised recommendations",
+        "recommend food based on my order history",
+        "recommend dishes based on my order history",
+        "recommend something based on my order history",
+        "recommend based on my order history",
+        "suggest food based on my past orders",
+        "recommend food based on my past orders",
+    }:
+        constraints = (
+            context.constraints.model_dump(exclude_none=True) if context.constraints else {}
+        )
+        return single_action(
+            "discovery.recommend",
+            reason="explicit_personalization",
+            constraints={**constraints, "ranking": "personalized"},
+        )
+
     if message in SIMPLE_ACTIONS:
         return single_action(SIMPLE_ACTIONS[message])
 

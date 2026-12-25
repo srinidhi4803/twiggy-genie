@@ -8,6 +8,7 @@ from langsmith import tracing_context
 from pydantic import Field, ValidationError
 
 from backend.auth.schemas import AllergenCode, Diet
+from backend.catalogue.categories import MealType
 from backend.config import get_settings
 from backend.genie.intents import Contract, Money, Quantity
 from backend.genie.mcp_client import ToolSpec
@@ -28,7 +29,7 @@ class FoodRequest(Contract):
     restaurant_name: str | None = Field(max_length=160)
     quantity: Quantity | None
 
-    meal_type: Literal["breakfast", "lunch", "dinner", "snack", "dessert"] | None = None
+    meal_type: MealType | None = None
 
     appetite: Literal["light", "regular", "filling"] | None = None
 

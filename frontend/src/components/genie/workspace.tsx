@@ -4,6 +4,7 @@ import {
   useEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type FormEvent,
 } from "react";
 
@@ -20,16 +21,20 @@ import {
 } from "@/lib/genie-contracts";
 
 import { useGenie } from "@/lib/use-genie";
+import { groupSplitIsCurrent, type GroupApplyResult } from "@/lib/group-order";
+import { clearInviteFragment, readInviteFragment, subscribeInviteFragment } from "@/lib/collaborative-groups";
 
 import { ChatTurn } from "./chat-turn";
 import { CartPanel } from "./cart-panel";
 import { OrdersPanel } from "./orders-panel";
+import { GroupBillSummary, GroupOrderPanel } from "./group-order-panel";
+import { CollaborativeGroupPanel } from "./collaborative-group-panel";
 
 const suggestions = [
   "Find something tasty within my budget",
   "Find a vegetarian meal arriving within 30 minutes",
   "Recommend a spicy dinner without my allergens",
-  "What can I order for two people?",
+  "Recommend food based on my order history",
 ];
 
 export function GenieWorkspace({
@@ -46,6 +51,13 @@ export function GenieWorkspace({
   const [draft, setDraft] = useState("");
   const [accountError, setAccountError] = useState("");
   const [signingOut, setSigningOut] = useState(false);
+  const [groupMode, setGroupMode] = useState<"manual" | "collaborative" | null>(null);
+  const incomingInvite = useSyncExternalStore(subscribeInviteFragment, readInviteFragment, () => null);
+  const collaborativeOpen = groupMode === "collaborative" || (groupMode === null && incomingInvite !== null);
+  const [groupLabels, setGroupLabels] = useState<Record<string, string>>({});
+  const [groupSplit, setGroupSplit] = useState<GroupApplyResult | null>(null);
+  const currentGroupSplit = groupSplit && groupSplitIsCurrent(groupSplit, genie.cart)
+    ? groupSplit : null;
   const [mobilePanel, setMobilePanel] =
     useState<"chat" | "history" | "cart">("chat");
 
@@ -261,6 +273,11 @@ export function GenieWorkspace({
             <span>
               Allergens: {user.profile.allergens.join(", ") || "None set"}
             </span>
+            <button className="text-button profile-personalized" type="button"
+              disabled={disabled}
+              onClick={() => send("Recommend food based on my order history")}>
+              Personalized recommendations
+            </button>
           </div>
         </aside>
 
@@ -270,13 +287,18 @@ export function GenieWorkspace({
               <h1>Genie</h1>
               <p>Your food ordering assistant</p>
             </div>
-            <button
-              className="text-button"
-              disabled={genie.busy}
-              onClick={() => void genie.reload()}
-            >
-              Refresh
-            </button>
+            <div className="conversation-actions">
+              <button className="group-launch" type="button"
+                disabled={disabled || !genie.cart}
+                onClick={() => setGroupMode("collaborative")}>
+                Group order
+              </button>
+              <button className="text-button"
+                disabled={genie.busy}
+                onClick={() => void genie.reload()}>
+                Refresh
+              </button>
+            </div>
           </div>
 
 
@@ -416,12 +438,67 @@ export function GenieWorkspace({
             }}
           />
 
+          {currentGroupSplit && <GroupBillSummary split={currentGroupSplit} labels={groupLabels} />}
           <OrdersPanel
             orders={genie.workspace?.orders ?? []}
             onRefresh={() => void genie.reload()}
           />
         </aside>
       </div>
+      {collaborativeOpen && (
+        <CollaborativeGroupPanel
+          user={user}
+          cart={genie.cart}
+          disabled={disabled}
+          incomingInvite={incomingInvite}
+          onInviteHandled={() => {
+            setGroupMode("collaborative");
+            clearInviteFragment();
+          }}
+          onClose={() => {
+            clearInviteFragment();
+            setGroupMode(null);
+          }}
+          onManual={() => {
+            clearInviteFragment();
+            setGroupMode("manual");
+          }}
+          onPreferences={() => {
+            clearInviteFragment();
+            setGroupMode(null);
+            onProfile();
+          }}
+          onApplied={(result, labels) => {
+            setGroupSplit(result);
+            setGroupLabels(labels);
+            clearInviteFragment();
+            setGroupMode(null);
+            setMobilePanel("cart");
+            void genie.reload();
+          }}
+          onRefresh={genie.reload}
+        />
+      )}
+      {groupMode === "manual" && (
+        <GroupOrderPanel
+          profile={user.profile}
+          cart={genie.cart}
+          disabled={disabled}
+          onClose={() => setGroupMode(null)}
+          onPreferences={() => {
+            setGroupMode(null);
+            onProfile();
+          }}
+          onApplied={(result) => {
+            setGroupSplit(result);
+            setGroupLabels({});
+            setGroupMode(null);
+            setMobilePanel("cart");
+            void genie.reload();
+          }}
+          onRefresh={genie.reload}
+        />
+      )}
     </main>
   );
 }

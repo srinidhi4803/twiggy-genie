@@ -8,6 +8,7 @@ from backend.genie.clarifications import sanitize_semantic_clarifications
 from backend.genie.executor import merge_constraints
 from backend.genie.intent_resolver import NUMBER_WORDS, normalize_message
 from backend.genie.intents import CartAddAction, IntentConstraints, IntentPlan
+from backend.input_normalization import DIET_ALIASES, normalize_diet
 
 READ_ONLY_ACTIONS = {
     "discovery.search",
@@ -50,8 +51,12 @@ DELEGATION = re.compile(
 )
 
 DIET_PATTERN = re.compile(
-    r"\b(non[\s-]?veg(?:etarian)?|eggetarian|"
-    r"jain|veg(?:etarian)?)\b"
+    r"\b(?:"
+    + "|".join(
+        r"[\s_-]+".join(re.escape(part) for part in alias.split("_"))
+        for alias in sorted(DIET_ALIASES, key=len, reverse=True)
+    )
+    + r")\b"
 )
 
 LIMIT_PATTERN = re.compile(
@@ -120,12 +125,14 @@ def allergen_vocabulary(codes):
     for code in codes:
         spelling = code.replace("_", " ").casefold()
         terms[spelling] = code
+        terms[code] = code
         terms[spelling.replace(" ", "-")] = code
 
         if not spelling.endswith("s"):
             terms[spelling + "s"] = code
 
     for alias, canonical in ALLERGEN_ALIASES.items():
+        terms[alias] = canonical
         terms[alias.replace("_", " ")] = canonical
         terms[alias.replace("_", "-")] = canonical
 
@@ -363,6 +370,9 @@ def strip_model_numeric_limits(plan):
             "min_rating",
         ):
             block[field] = None
+        # History access in the native workflow requires its explicit deterministic route.
+        if block.get("ranking") == "personalized":
+            block["ranking"] = "relevance"
 
     return IntentPlan.model_validate(payload)
 
@@ -477,19 +487,14 @@ def authorize_semantic_plan(
     diets = []
 
     for match in DIET_PATTERN.finditer(value):
-        term = match.group().replace("-", "").replace(" ", "")
+        term = normalize_diet(match.group())
 
         prefix = value[max(0, match.start() - 12) : match.start()]
 
         if re.search(r"\b(?:not|no)\s*$", prefix):
             return reject("Which dietary preference should I apply?")
 
-        if term.startswith("nonveg"):
-            diets.append("nonveg")
-        elif term.startswith("veg"):
-            diets.append("veg")
-        else:
-            diets.append(term)
+        diets.append(term)
 
     protected = CartConstraints(
         diet=profile.diet,

@@ -6,6 +6,7 @@ const UUID =
   "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}";
 
 const RESTAURANT = "[A-Za-z0-9_-]{1,16}";
+const group = `groups/${UUID}`;
 const conversation = `genie/conversations/${UUID}`;
 const turn = `${conversation}/turns/${UUID}`;
 
@@ -25,6 +26,22 @@ const rules: Rule[] = [
   { method: "POST", pattern: /^cart\/change\/recommendation$/ },
   { method: "POST", pattern: /^cart\/change$/ },
   { method: "POST", pattern: /^cart\/change\/approve$/ },
+  { method: "POST", pattern: /^cart\/group\/plan$/ },
+  { method: "POST", pattern: /^cart\/group\/apply$/ },
+
+  { method: "GET", pattern: /^groups$/ },
+  { method: "POST", pattern: /^groups$/ },
+  { method: "POST", pattern: /^groups\/join$/ },
+  { method: "GET", pattern: new RegExp(`^${group}$`) },
+  { method: "PUT", pattern: new RegExp(`^${group}/settings$`) },
+  { method: "PUT", pattern: new RegExp(`^${group}/me$`) },
+  { method: "DELETE", pattern: new RegExp(`^${group}/me$`) },
+  { method: "DELETE", pattern: new RegExp(`^${group}/members/${UUID}$`) },
+  { method: "POST", pattern: new RegExp(`^${group}/invite$`) },
+  { method: "DELETE", pattern: new RegExp(`^${group}/invite$`) },
+  { method: "POST", pattern: new RegExp(`^${group}/plan$`) },
+  { method: "POST", pattern: new RegExp(`^${group}/apply$`) },
+  { method: "POST", pattern: new RegExp(`^${group}/close$`) },
 
   { method: "POST", pattern: /^catalogue\/search$/ },
 

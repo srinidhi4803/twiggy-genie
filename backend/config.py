@@ -36,6 +36,7 @@ class Settings(BaseSettings):
     )
 
     mcp_allowed_origins: list[str] = Field(default_factory=list)
+    mcp_group_orders_enabled: bool = True
 
 
 @lru_cache

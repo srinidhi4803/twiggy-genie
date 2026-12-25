@@ -239,3 +239,13 @@ def test_order_without_consent_is_detected():
 
     assert not result.success
     assert "ORDER_WITHOUT_VALID_CONSENT" in result.violations
+
+
+def test_delivery_deadline_cannot_pass_without_eta_evidence():
+    evidence = trace()
+    dish = evidence.events[-1]["payload"]["result"]["restaurants"][0]["matching_dishes"][0]
+    del dish["eta_minutes"]
+    result = score_intent(intent({"diet_ok": True}, text="Food in 30 minutes"), [evidence])
+    assert not result.success
+    assert not result.checks["delivery_deadline"]
+    assert not result.violations

@@ -8,7 +8,7 @@
     "start": "next start",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test tests/genie-stream.test.ts"
+    "test": "tsx --test tests/genie-stream.test.ts tests/group-order.test.ts tests/collaborative-groups.test.ts"
   },
   "dependencies": {
     "lucide-react": "^1.94.0",

@@ -10,6 +10,7 @@ from mcp.client.oauth import BearerAuth
 from sqlalchemy import delete, select
 
 from backend.auth.security import token_digest
+from backend.config import get_settings
 from backend.db import get_session_factory
 from backend.models import AccessToken, Order, User
 
@@ -24,6 +25,13 @@ EXPECTED_TOOLS = {
     "track_order",
     "cancel_order",
 }
+
+
+GROUP_TOOLS = {"plan_group_order", "apply_group_order"}
+
+
+def expected_tools():
+    return EXPECTED_TOOLS | (GROUP_TOOLS if get_settings().mcp_group_orders_enabled else set())
 
 
 async def issue_test_token(http_client, tokens, budget):
@@ -68,7 +76,7 @@ async def verify_tools(client):
 
     names = {tool.name for tool in listing.tools}
 
-    assert names == EXPECTED_TOOLS
+    assert names == expected_tools()
 
     print(
         f"PASS: {len(names)} tools discovered",
@@ -252,6 +260,68 @@ async def verify_live_server(base_url):
             assert cancelled["status"] == "CANCELLED"
 
             print("PASS: Order cancellation over MCP")
+
+            if get_settings().mcp_group_orders_enabled:
+                group = await call(
+                    legacy,
+                    "plan_group_order",
+                    {
+                        "request": {
+                            "participants": [
+                                {
+                                    "participant_id": "A",
+                                    "meal_type": "dinner",
+                                    "spice_min": 4,
+                                    "allergens": ["dairy"],
+                                    "budget": 250,
+                                },
+                                {
+                                    "participant_id": "B",
+                                    "meal_type": "dinner",
+                                    "spice_max": 2,
+                                    "budget": 250,
+                                },
+                            ],
+                            "budget": 500,
+                            "max_eta_minutes": 60,
+                            "split_mode": "equal",
+                        }
+                    },
+                )
+                assert group["status"] == "READY", group["message"]
+                assert group["total_paise"] <= 50000
+                assert group["eta_minutes"] <= 60
+                assert len(group["allocations"]) == 2
+                assert (
+                    sum(row["share_paise"] for row in group["allocations"]) == group["total_paise"]
+                )
+                assert all(
+                    not {"dairy", "peanut"}.intersection(row["dish"]["allergens"])
+                    and row["dish"]["veg_type"] == "veg"
+                    and row["share_paise"] <= 25000
+                    for row in group["allocations"]
+                )
+                assert group["allocations"][0]["dish"]["spice_level"] >= 4
+                assert group["allocations"][1]["dish"]["spice_level"] <= 2
+                assert not (await call(legacy, "view_cart"))["items"]
+                group_args = {"group_plan_token": group["group_plan_token"]}
+                foreign = await modern.call_tool("apply_group_order", group_args)
+                assert foreign.is_error
+                staged = await call(legacy, "apply_group_order", group_args)
+                assert staged["cart"]["total_paise"] == group["total_paise"]
+                duplicate = await legacy.call_tool("apply_group_order", group_args)
+                assert duplicate.is_error
+                group_preview = await call(legacy, "preview_order")
+                assert group_preview["cart"]["total_paise"] == group["total_paise"]
+                group_order = await call(
+                    legacy, "place_order", {"confirmation_id": group_preview["confirmation_id"]}
+                )
+                assert group_order["total_paise"] == group["total_paise"]
+                cancelled = await call(
+                    legacy, "cancel_order", {"order_id": group_order["order_id"]}
+                )
+                assert cancelled["status"] == "CANCELLED"
+                print("PASS: Group plan, exact bill split, ownership, atomic staging and checkout")
             print("PASS: Live MCP end-to-end workflow")
 
     finally:

@@ -16,6 +16,13 @@ from backend.cart.recommendations import (
 )
 from backend.cart.schemas import AddToCartRequest, CartView, UpdateCartRequest
 from backend.cart.service import add_to_cart, update_cart, view_cart
+from backend.group_orders.schemas import (
+    GroupApplyRequest,
+    GroupApplyResult,
+    GroupOrderRequest,
+    GroupPlan,
+)
+from backend.group_orders.service import apply_group_order, plan_group_order
 
 router = APIRouter(prefix="/api/cart", tags=["Cart"])
 
@@ -129,6 +136,18 @@ def approve_change(
         request.choice,
     )
 
+    session.commit()
+    return result
+
+
+@router.post("/group/plan", response_model=GroupPlan)
+def plan_group(request: GroupOrderRequest, principal: Authenticated, session: Database):
+    return plan_group_order(session, principal.user_id, request)
+
+
+@router.post("/group/apply", response_model=GroupApplyResult)
+def apply_group(request: GroupApplyRequest, principal: Authenticated, session: Database):
+    result = apply_group_order(session, principal.user_id, request.group_plan_token)
     session.commit()
     return result
 

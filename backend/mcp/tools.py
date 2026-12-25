@@ -16,10 +16,16 @@ from backend.cart.schemas import (
 )
 from backend.catalogue import search as catalogue_service
 from backend.catalogue.categories import MealType
-from backend.catalogue.schemas import MenuResult, SearchFilters, SearchResult
+from backend.catalogue.schemas import MenuResult, SearchFilters, SearchSort
+from backend.mcp.checkout_contract import MCPPreviewResponse, describe_preview
+from backend.mcp.discovery_contract import (
+    DiscoveryMode,
+    MCPDiscoveryResponse,
+    describe_discovery,
+)
 from backend.mcp.execution import execute_tool
 from backend.orders import checkout, lifecycle
-from backend.orders.schemas import OrderView, PreviewOrderResponse
+from backend.orders.schemas import OrderView
 
 Money = Annotated[int, Field(strict=True, gt=0, le=21_474_836)]
 Quantity = Annotated[int, Field(strict=True, ge=1, le=100)]
@@ -80,7 +86,9 @@ def register_commerce_tools(server: MCPServer):
         structured_output=True,
     )
     async def search_restaurants(
-        query: Annotated[str, Field(min_length=1, max_length=120)] | None = None,
+        query: Annotated[str, Field(max_length=120)] | None = None,
+        dish_query: Annotated[str, Field(max_length=120)] | None = None,
+        respect_cart: bool = False,
         restaurant_id: Identifier | None = None,
         restaurant_name: Annotated[str, Field(min_length=1, max_length=160)] | None = None,
         cuisine: Annotated[str, Field(min_length=1, max_length=100)] | None = None,
@@ -92,23 +100,81 @@ def register_commerce_tools(server: MCPServer):
         min_rating: Rating | None = None,
         min_dish_rating: Rating | None = None,
         max_eta_minutes: ETA | None = None,
-        spice_min: Spice | None = None,
+        spice_min: Annotated[
+            int,
+            Field(
+                strict=True,
+                ge=0,
+                le=5,
+                description="Minimum spice 0-5. Generic spicy: 4; very spicy: 5. "
+                "Use a different level only when explicitly requested.",
+            ),
+        ]
+        | None = None,
         spice_max: Spice | None = None,
         quantity: Quantity = 1,
         limit: Annotated[int, Field(strict=True, ge=1, le=50)] = 10,
         dishes_per_restaurant: Annotated[int, Field(strict=True, ge=1, le=25)] = 5,
-        sort: Literal["relevance", "rating", "price", "eta", "nearest"] = "relevance",
-    ) -> SearchResult:
+        sort: SearchSort = "relevance",
+        discovery_mode: DiscoveryMode = "unspecified",
+    ) -> MCPDiscoveryResponse:
         """Find eligible restaurants and dishes in the user's delivery city.
 
-        Query matches dish, restaurant or cuisine names.
+        IMPORTANT: discovery_mode defaults to unspecified. Use browse only when
+        the customer explicitly asks to see/browse general options; use delegated
+        only when they expressly ask you to choose for them. Generic positive
+        adjectives or copying saved profile constraints are NOT delegation.
+        If next_action=ASK_FOOD_PREFERENCE, return exactly clarification_question
+        and wait. Do not list candidate dishes, ask extra questions, or call other
+        tools. Candidate records remain available for direct catalogue clients.
+        PRESENT_MATCHES means use the eligible records; NO_ELIGIBLE_MATCHES means
+        report unavailability without relaxing restrictions.
+
+        If the request is vague and lacks food, cuisine, meal or preference,
+        ask one focused clarification before searching. Broad discovery is
+        appropriate when the customer explicitly delegates a food choice.
+        Use dish_query for a named food (e.g. chicken biryani); every word must
+        occur in the dish name. Query is broad catalogue search, not exact food
+        matching: all words must match one field. Use cuisine, meal_type,
+        restaurant_id or restaurant_name for
+        those separate constraints. Do not put the full user sentence in query.
+        For generic spicy food, omit query and dish_query and use spice_min=4
+        (5 for very spicy); respect an explicitly requested numeric level.
+        For generic dinner or dessert, use meal_type and omit text queries.
+        For example: diet="veg", meal_type="dinner", allergens=["dairy"], budget=350.
+        For any generic request, combine typed budget, allergens and ETA filters.
+        Use the authenticated user's city; do not supply a different city.
+        Start with limit=3 and dishes_per_restaurant=2 unless more are needed.
+        Never suggest removing a saved allergy or dietary restriction.
+        For a clear ordering request, including a delegated food choice,
+        select the best eligible dish, add the requested quantity and preview.
+        Ask about dish selection only when needed to resolve ambiguity.
+        Never add an unapproved substitute or place an unconfirmed order.
+        For additions or replacements to an existing cart, set respect_cart=true
+        so discovery also applies persisted cart diet, allergies, budget and ETA.
+        This does not reserve remaining cart budget: always inspect view_cart and
+        validate the final combined total. A zero matching count means unavailable:
+        explain or ask permission for alternatives, never silently select another
+        food/city or relax a hard restriction.
+        Pass constraints_to_carry from this result into add_to_cart/update_cart
+        constraints (merge additional user restrictions without weakening them).
         Meal type filters dishes by their catalogue category.
         Restaurant name is an exact case-insensitive filter in the delivery city.
         Requested restaurant status distinguishes missing, closed and ineligible results.
         Nearest sorting uses geographic distance, not delivery ETA.
+        Set sort=personalized ONLY when the customer explicitly requests
+        recommendations based on their previous orders or personalization.
+        Keep all explicit filters. Do not use this for an ordinary vague request.
+        The server ranks eligible foods using this user's delivered-order history.
+        Use personalization.ranked_dishes for global rank and grounded reasons.
+        If status=no_history or no_matching_history, explain ordinary ranking.
+        Personalized ranking never authorizes adding or ordering a dish.
         Budget is the total in INR for the requested quantity.
         Max price is the per-unit price in INR.
-        Allergens are additional exclusions.
+        Allergens are additional exclusions. Use canonical codes when possible;
+        common case and spelling aliases are normalized. Never drop an unknown
+        allergen or guess its meaning; ask the customer to clarify. IDs and
+        confirmation tokens must be copied exactly, not normalized.
         Dietary, allergy and budget restrictions in the profile cannot
         be relaxed through these filters.
         Spice level ranges from 0 to 5.
@@ -117,13 +183,15 @@ def register_commerce_tools(server: MCPServer):
 
         filters = validate_input(
             SearchFilters,
-            locals() | {"allergens": allergens or []},
+            {key: value for key, value in locals().items() if key != "discovery_mode"}
+            | {"allergens": allergens or []},
         )
 
-        return await execute_tool(
+        result = await execute_tool(
             catalogue_service.search_restaurants,
             filters,
         )
+        return describe_discovery(result, filters, discovery_mode)
 
     @server.tool(
         annotations=read_only(),
@@ -136,7 +204,12 @@ def register_commerce_tools(server: MCPServer):
         """Read eligible menu dishes from a restaurant.
 
         Use the restaurant ID returned by search_restaurants.
-        The optional filters further restrict eligible dishes.
+        Use filters.sort=personalized only for an explicit history-based request.
+        The optional filters further restrict eligible dishes. Use dish_query for
+        named food and respect_cart=true for existing cart changes.
+        If is_open is false or no eligible dishes are returned, do not add items.
+        Pass constraints_to_carry into cart mutations; the server independently
+        validates all actual cart items and prices.
         """
 
         return await execute_tool(
@@ -160,7 +233,11 @@ def register_commerce_tools(server: MCPServer):
         Quantity is additive, not a replacement of the existing quantity.
         Carry forward any additional budget, diet, allergen or ETA
         restrictions from the user's request using constraints.
+        Use the constraints_to_carry object returned by search_restaurants or
+        get_menu plus any stricter user restrictions. Prices are computed server-side.
+        Verify current cart version, combined total and restaurant before adding.
         Use update_cart to change an existing quantity.
+        Never add an unrequested substitution without the user's agreement.
         """
 
         request = validate_input(AddToCartRequest, locals())
@@ -211,16 +288,27 @@ def register_commerce_tools(server: MCPServer):
         annotations=mutation(),
         structured_output=True,
     )
-    async def preview_order() -> PreviewOrderResponse:
+    async def preview_order() -> MCPPreviewResponse:
         """Preview the exact cart, delivery address, total and ETA.
 
         Show the preview to the user and wait for explicit confirmation.
+        Customer interaction text is generated from the actual cart; present
+        customer_interaction.text directly when possible. It does not grant
+        approval. Wait for a separate explicit customer action tied to this ID.
+        Obey next_action and place_order_after_chat_confirmation in the result.
+        STOP_FOR_TRUSTED_HIGH_VALUE_APPROVAL means do NOT call place_order
+        after chat confirmation alone. The user must complete trusted approval.
         The returned confirmation ID expires after five minutes and
         becomes invalid if the checkout details change.
-        High-value orders require independent user approval.
+        When requires_additional_approval is true (total above INR 2000),
+        obtain a distinct second approval via the trusted checkout flow. An
+        external MCP client cannot grant that approval using a fabricated or
+        repeated tool call. If no trusted approval path is available, stop
+        safely and tell the user approval is required.
         """
 
-        return await execute_tool(checkout.preview_order)
+        preview = await execute_tool(checkout.preview_order)
+        return describe_preview(preview)
 
     @server.tool(
         annotations=mutation(idempotent=True),
@@ -232,6 +320,11 @@ def register_commerce_tools(server: MCPServer):
         """Place an order using a valid preview confirmation ID.
 
         Call only after the user approves the current preview.
+        If the preview has place_order_after_chat_confirmation=false or
+        STOP_FOR_TRUSTED_HIGH_VALUE_APPROVAL, do NOT call this tool until
+        independent trusted high-value approval has actually succeeded.
+        Chat confirmation alone, checkout_eligible, and a confirmation ID
+        are not independent high-value approval. MCP cannot grant it.
         Never fabricate a confirmation ID or bypass high-value approval.
         Retrying the same valid consumed confirmation cannot create
         a second order.

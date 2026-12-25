@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import delete, select
 
 from backend.auth.security import authenticate_token, issue_access_token, token_digest
+from backend.config import get_settings
 from backend.db import get_session_factory
 from backend.main import create_app
 from backend.models import AccessToken, Restaurant, User, UserProfile
@@ -201,6 +202,9 @@ def test_mcp_initialization_and_discovery(client, mcp_city):
         "cancel_order",
     }
 
+    if get_settings().mcp_group_orders_enabled:
+        expected.update({"plan_group_order", "apply_group_order"})
+
     assert {tool["name"] for tool in tools} == expected
 
     for tool in tools:
@@ -214,6 +218,11 @@ def test_mcp_initialization_and_discovery(client, mcp_city):
     assert by_name["view_cart"]["annotations"]["readOnlyHint"] is True
 
     assert "confirmation_id" in (by_name["place_order"]["inputSchema"]["required"])
+
+    if get_settings().mcp_group_orders_enabled:
+        assert by_name["plan_group_order"]["annotations"]["readOnlyHint"] is True
+        assert by_name["apply_group_order"]["annotations"]["readOnlyHint"] is False
+        assert "group_plan_token" in by_name["apply_group_order"]["inputSchema"]["required"]
 
     assert listing.headers["cache-control"] == "no-store"
 

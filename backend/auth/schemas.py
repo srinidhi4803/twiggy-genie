@@ -1,8 +1,8 @@
-import re
 from typing import Annotated, Literal
 
 from pydantic import (
     BaseModel,
+    BeforeValidator,
     ConfigDict,
     EmailStr,
     Field,
@@ -11,7 +11,17 @@ from pydantic import (
     field_validator,
 )
 
-Diet = Literal["veg", "jain", "eggetarian", "nonveg"]
+from backend.input_normalization import (
+    ALLERGEN_ALIASES as ALLERGEN_ALIASES,  # noqa: PLC0414
+    normalize_allergen,
+    normalize_city,
+    normalize_diet,
+)
+
+Diet = Annotated[
+    Literal["veg", "jain", "eggetarian", "nonveg"],
+    BeforeValidator(normalize_diet),
+]
 
 AllergenCode = Annotated[
     str,
@@ -20,23 +30,14 @@ AllergenCode = Annotated[
         max_length=32,
         pattern=r"^[a-z][a-z0-9_]*$",
     ),
+    BeforeValidator(normalize_allergen),
 ]
 
 CityName = Annotated[
     str,
     StringConstraints(strip_whitespace=True, min_length=1, max_length=100),
+    BeforeValidator(normalize_city),
 ]
-
-ALLERGEN_ALIASES = {
-    "peanuts": "peanut",
-    "groundnut": "peanut",
-    "groundnuts": "peanut",
-    "milk": "dairy",
-    "eggs": "egg",
-    "tree_nuts": "tree_nut",
-    "soya": "soy",
-    "shell_fish": "shellfish",
-}
 
 
 class ProfileConstraints(BaseModel):
@@ -59,8 +60,7 @@ class ProfileConstraints(BaseModel):
             if not isinstance(item, str):
                 raise ValueError("Allergens must be strings")  # noqa: TRY004
 
-            code = re.sub(r"[\s-]+", "_", item.strip().lower())
-            normalized.append(ALLERGEN_ALIASES.get(code, code))
+            normalized.append(normalize_allergen(item))
 
         return sorted(set(normalized))
 

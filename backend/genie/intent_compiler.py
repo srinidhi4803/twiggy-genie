@@ -10,9 +10,11 @@ from backend.genie.intent_authority import (
     CONDITIONAL,
     DELEGATION,
     DIET_PATTERN,
+    LIMIT_PATTERN,
     NEGATED_COMMAND,
     QUANTITY_PATTERN,
     SERVINGS_PATTERN,
+    allergen_vocabulary,
     authorize_semantic_plan,
     numeric_value,
     reject,
@@ -113,15 +115,49 @@ def grounded(value, message):
     )
 
 
-def normalize_query(food):
+def normalize_query(food, *, allergen_codes=()):
     if food is None or not food.query:
         return None
 
     if DELEGATION.fullmatch(normalize_message(food.query)):
         return None
 
-    query_words = set(tokens(food.query))
-    ignored = GENERIC_WORDS | set(tokens(food.cuisine))
+    # A generic food request may contain category and constraint
+    # language rather than a literal dish name. Remove recognized
+    # modifiers only when deciding whether a specific dish exists.
+    residual = normalize_message(food.query)
+
+    vocabulary = allergen_vocabulary(allergen_codes)
+
+    if vocabulary:
+        terms = "|".join(re.escape(term) for term in sorted(vocabulary, key=len, reverse=True))
+        item = rf"(?:{terms})\b"
+        separator = r"\s*(?:,\s*(?:and\s+)?|(?:and|or)\s+|/\s*)"
+
+        exclusion = (
+            r"\b(?:without|no|avoid|exclude|allergic to|allergy to|"
+            r"free of|free from)\s+"
+            rf"{item}(?:{separator}{item})*"
+        )
+
+        residual = re.sub(exclusion, " ", residual)
+        residual = re.sub(
+            rf"\b{item}(?:[- ]free|\s+allergy)\b",
+            " ",
+            residual,
+        )
+
+    residual = LIMIT_PATTERN.sub(" ", residual)
+    residual = DIET_PATTERN.sub(" ", residual)
+    residual = MEAL_TYPE_PATTERN.sub(" ", residual)
+
+    query_words = set(tokens(residual))
+
+    ignored = (
+        GENERIC_WORDS
+        | set(tokens(food.cuisine))
+        | {"option", "options", "recommendation", "recommendations"}
+    )
 
     if not query_words.difference(ignored):
         return None
@@ -208,7 +244,10 @@ def compile_customer_intent(
     goal = food_goals[0]
     food = goal.food
 
-    query = normalize_query(food)
+    query = normalize_query(
+        food,
+        allergen_codes=set(supported_allergens) | set(profile.allergens),
+    )
     cuisine = food.cuisine if food else None
     restaurant = food.restaurant_name if food else None
 

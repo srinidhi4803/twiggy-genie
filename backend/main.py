@@ -8,6 +8,7 @@ from starlette.routing import Route
 from backend.auth.router import install_auth_routes
 from backend.cart.router import install_cart_routes
 from backend.catalogue.router import install_catalogue_routes
+from backend.collaborative_groups.router import install_group_routes
 from backend.db import get_engine
 from backend.genie.router import install_genie_routes
 from backend.mcp.server import create_mcp_transport
@@ -51,6 +52,7 @@ def create_app() -> FastAPI:
     install_auth_routes(app)
     install_catalogue_routes(app)
     install_cart_routes(app)
+    install_group_routes(app)
     install_order_routes(app)
     install_genie_routes(app)
 

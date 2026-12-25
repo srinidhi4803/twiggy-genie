@@ -336,3 +336,114 @@ not hardcoded application requirements.
 
 Discovery does not itself modify the cart.
 Budget approval remains separate from checkout consent.
+
+### Independent public MCP regression (candidate)
+
+The official brief says hidden tests connect directly to the remote MCP endpoint.
+The separate black-box suite uses only `POST /api/eval/token` and `/mcp`.
+It does not import the application, use its database, or call an LLM.
+
+Run the data-only preflight (no network or orders):
+
+```bash
+python -m evals.mcp_external --dataset data/raw/twiggy_genie_v1
+```
+
+Run against a **seeded staging instance with simulated orders only**:
+
+```bash
+python -m evals.mcp_external --base-url http://127.0.0.1:8000 \
+  --dataset data/raw/twiggy_genie_v1 --run-simulated-orders \
+  --report data/generated/evaluations/mcp-external.json
+```
+
+The 15 independent scenarios cover typed discovery, metadata and ETA, diet/allergen
+traps, budget and quantities, all eight injected descriptions, cart restrictions,
+invalid/stale confirmation, replay, tracking, user isolation and high-value refusal.
+The suite verifies the high-value **blocking** behavior only; the positive
+remote second-confirmation path is still an architecture decision. It creates fresh
+evaluation users and simulated orders; use isolated staging and normal evaluation
+data cleanup. No official hidden-test accuracy is claimed.
+
+External assistants should use `dish_query` for a named dish, not a full sentence.
+For named restaurant lookup use `restaurant_name` or `restaurant_id`. For updates to
+an existing cart, request `respect_cart=true` and pass `constraints_to_carry` into
+cart mutations. These optional fields preserve existing required call signatures.
+Search budgets do not reserve remaining cart capacity: inspect `view_cart` and
+validate the final combined total. A zero-result response is not permission to
+change cities, ignore an allergy or silently substitute unrelated food.
+
+## Optional group-order planning
+
+The nine core MCP tools remain unchanged. Two group-specific tools are enabled by
+default; set `MCP_GROUP_ORDERS_ENABLED=false` if a strict nine-tool integration
+requires only the base contract. Existing built-in Genie ordinary-order routes
+continue to use the original core tools.
+
+- `plan_group_order(request)` is read-only: it plans all participants at one
+  restaurant, using the authenticated host's real catalogue and profile. It
+  supports separate dish/meal choices, quantity, spice, diet, allergens and
+  per-person budget, plus overall budget, ETA and an informational equal or
+  itemized split. The strictest diet and combined allergens apply across the
+  entire shared cart. It minimizes total eligible cost; no mixed incompatible
+  diets or cross-restaurant orders.
+- `apply_group_order(group_plan_token)` stages the exact accepted plan atomically
+  in an empty cart using the existing cart policy. The five-minute opaque plan
+  is user-, profile-, cart-version- and catalogue-bound. It cannot authorize
+  a budget increase or checkout.
+- Continue with `preview_order` and the ordinary explicit order confirmation,
+  including independent trusted approval for totals above INR 2,000. The plan
+  only divides an illustrative bill in paise; it does not collect participant
+  payments. Split allocations are valid for the staged cart version only.
+- Account-authenticated REST routes: `POST /api/cart/group/plan` and
+  `POST /api/cart/group/apply` (the latter accepts `group_plan_token`).
+
+Example group-plan tool arguments:
+
+```json
+{
+  "request": {
+    "participants": [
+      {"participant_id": "A", "meal_type": "dinner", "diet": "veg",
+       "allergens": ["peanut"], "budget": 350, "quantity": 1},
+      {"participant_id": "B", "meal_type": "dinner", "allergens": ["dairy"],
+       "spice_min": 3, "budget": 350, "quantity": 1}
+    ],
+    "budget": 700,
+    "max_eta_minutes": 40,
+    "split_mode": "by_item"
+  }
+}
+```
+
+A `BUDGET_APPROVAL_REQUIRED` result provides only the minimum feasible price,
+not an actionable plan token. A trusted account budget change and new plan are
+needed. A `NO_FEASIBLE_PLAN` or `CART_NOT_EMPTY` result never changes the cart.
+
+## Collaborative group rooms (web app)
+
+The **Group order** button opens a shared room workspace. The organizer creates a
+room, copies an expiring invitation link, and shares it with intended participants.
+The same application origin is required; localhost links are usable on that
+machine, while deployed links use the deployed application origin. Invitees sign
+in or create an account, explicitly join, and confirm their own food preferences
+and readiness. The organizer sees joined account emails; other participants do
+not see private member preferences or the organizer's street address. Account
+email is a unique normalized identifier, while memberships use immutable user IDs.
+Mailbox ownership is not separately verified.
+
+The organizer's saved delivery address is authoritative. With every participant
+ready, the organizer builds and reviews a shared plan, then stages the exact
+allocation into their empty cart. Member and profile changes invalidate pending
+plans. Saved diet/allergens and individual budgets cannot be relaxed by room
+preferences. Existing checkout and independent high-value approval remain
+unchanged. Member allocations are frozen once staged; later changes to group
+requirements require clearing the cart and planning again. The displayed split
+is valid for the exact staged cart version only. The organizer pays once;
+there are no individual payments or automatically sent emails.
+
+The **Plan manually** option keeps the prior RC9B one-person group planner.
+Collaborative endpoints use trusted, authenticated /api/groups REST routes
+and do not add or change MCP tools. Invite/plan capabilities are never placed
+in server URL paths or query strings; browser invitation links use URL fragments,
+and authenticated requests send the opaque token in the JSON body.

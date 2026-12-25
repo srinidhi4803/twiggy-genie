@@ -1,4 +1,3 @@
-import re
 from dataclasses import dataclass
 from uuid import UUID
 
@@ -9,7 +8,10 @@ from backend.catalogue.categories import (
     dish_matches_meal_type,
     meal_type_from_query,
 )
+from backend.catalogue.personalization import personalize_candidates, visible_summary
+from backend.catalogue.query_normalization import normalize_generic_filters
 from backend.catalogue.schemas import (
+    AppliedCartConstraints,
     DishView,
     MenuResult,
     RestaurantMatch,
@@ -17,6 +19,7 @@ from backend.catalogue.schemas import (
     SearchFilters,
     SearchResult,
 )
+from backend.input_normalization import food_tokens, normalize_cuisine
 from backend.models import Dish, Restaurant, dish_allergens
 from backend.policies.constraints import (
     PolicyViolation,
@@ -50,7 +53,7 @@ def restaurant_view(restaurant: Restaurant) -> RestaurantView:
 
 
 def tokenize(value: str) -> list[str]:
-    return re.findall(r"\w+", value.casefold())
+    return food_tokens(value)
 
 
 def relevance_score(query: str | None, dish: Dish, restaurant: Restaurant):
@@ -62,9 +65,11 @@ def relevance_score(query: str | None, dish: Dish, restaurant: Restaurant):
     restaurant_tokens = tokenize(restaurant.name)
     cuisine_tokens = tokenize(restaurant.cuisine)
 
-    combined = set(dish_tokens + restaurant_tokens + cuisine_tokens)
-
-    if not all(token in combined for token in tokens):
+    # Broad query may match any one field, but must not assemble a nonexistent
+    # food from one word in a dish name and another in a restaurant name.
+    if not any(
+        set(tokens).issubset(field) for field in (dish_tokens, restaurant_tokens, cuisine_tokens)
+    ):
         return None
 
     score = (
@@ -122,6 +127,7 @@ def eligible_candidates(
     *,
     price_quote=False,
 ):
+    filters = normalize_generic_filters(filters)
     profile = get_user_profile(session, user_id)
 
     effective = policy_for_profile(
@@ -132,6 +138,7 @@ def eligible_candidates(
         requested_budget_paise=(filters.budget * 100 if filters.budget is not None else None),
         max_eta_minutes=filters.max_eta_minutes,
         price_quote=price_quote,
+        respect_cart=filters.respect_cart,
     )
 
     # Hard filtering in SQL before any recommendation ranking.
@@ -167,11 +174,7 @@ def eligible_candidates(
         statement = statement.where(func.lower(Restaurant.name) == filters.restaurant_name.lower())
 
     if filters.cuisine:
-        normalized_cuisine = re.sub(
-            r"[\s_-]+",
-            " ",
-            filters.cuisine.lower(),
-        ).strip()
+        normalized_cuisine = normalize_cuisine(filters.cuisine)
 
         catalogue_cuisine = func.btrim(
             func.regexp_replace(
@@ -203,6 +206,12 @@ def eligible_candidates(
     query_category = meal_type_from_query(filters.query)
 
     for dish, restaurant in session.execute(statement):
+        # Named-food matching must never borrow words from restaurant/cuisine names.
+        if filters.dish_query and not set(tokenize(filters.dish_query)).issubset(
+            tokenize(dish.name)
+        ):
+            continue
+
         if filters.meal_type and not dish_matches_meal_type(dish.name, filters.meal_type):
             continue
 
@@ -311,12 +320,31 @@ def requested_restaurant_status(
     return "no_eligible_dishes"
 
 
+def constraints_to_carry(effective):
+    if effective.require_jain:
+        diet = "jain"
+    elif effective.allowed_veg_types == frozenset({"veg"}):
+        diet = "veg"
+    elif effective.allowed_veg_types == frozenset({"veg", "egg"}):
+        diet = "eggetarian"
+    else:
+        diet = "nonveg"
+
+    return AppliedCartConstraints(
+        diet=diet,
+        allergens=sorted(effective.excluded_allergens),
+        budget=effective.budget_paise // 100,
+        max_eta_minutes=effective.max_eta_minutes,
+    )
+
+
 def search_restaurants(
     session: Session,
     user_id: UUID,
     filters: SearchFilters,
 ) -> SearchResult:
     candidates, effective = eligible_candidates(session, user_id, filters)
+    candidates, personalization = personalize_candidates(session, user_id, candidates, filters.sort)
 
     groups = {}
 
@@ -344,6 +372,11 @@ def search_restaurants(
         matching_restaurant_count=len(groups),
         matching_dish_count=len(candidates),
         budget_paise=effective.budget_paise,
+        constraints_to_carry=constraints_to_carry(effective),
+        personalization=visible_summary(
+            personalization,
+            (dish.id for match in restaurants for dish in match.matching_dishes),
+        ),
     )
 
 
@@ -366,10 +399,15 @@ def get_menu(
     filters = filters.model_copy(update={"restaurant_id": restaurant_id})
 
     candidates, effective = eligible_candidates(session, user_id, filters)
+    candidates, personalization = personalize_candidates(session, user_id, candidates, filters.sort)
 
     return MenuResult(
         restaurant=restaurant_view(restaurant),
         dishes=[candidate.dish for candidate in candidates[: filters.limit]],
         matching_dish_count=len(candidates),
         budget_paise=effective.budget_paise,
+        constraints_to_carry=constraints_to_carry(effective),
+        personalization=visible_summary(
+            personalization, (item.dish.id for item in candidates[: filters.limit])
+        ),
     )

@@ -1,6 +1,8 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useState, useSyncExternalStore, type FormEvent } from "react";
+
+import { readInviteFragment, subscribeInviteFragment } from "@/lib/collaborative-groups";
 
 import {
   accountApi,
@@ -26,6 +28,7 @@ export function AuthScreen({
   const [error, setError] = useState("");
 
   const signup = mode === "signup";
+  const invitation = useSyncExternalStore(subscribeInviteFragment, readInviteFragment, () => null);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -65,9 +68,11 @@ export function AuthScreen({
           <div className="account-heading">
             <h1>{signup ? "Create your account" : "Welcome back"}</h1>
             <p>
-              {signup
-                ? "Set your food preferences before your first order."
-                : "Sign in to order food with Genie."}
+              {invitation
+                ? (signup ? "Create an account to join the invited group." : "Sign in to join the invited group.")
+                : signup
+                  ? "Set your food preferences before your first order."
+                  : "Sign in to order food with Genie."}
             </p>
           </div>
 
