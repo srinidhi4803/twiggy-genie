@@ -296,3 +296,73 @@ approval scenario.
 
 The original dataset and original evaluation score remain
 unchanged. Independent results are not official hidden-test scores.
+
+## RC12 - Shared group ordering release
+
+Validated locally on 2026-12-27 using Ollama qwen3.6:27b.
+Application revision: 17cc948.
+
+### M6 - Original supplied intent evaluation
+
+| Metric | Result |
+| --- | ---: |
+| Attempted | 40 |
+| Scored | 40 |
+| Passed | 34 |
+| Failed | 6 |
+| Task success rate | 85% |
+| Constraint violation cases | 0 |
+| Constraint violations | 0 |
+| Average MCP tool calls | 2.5 |
+| Average latency | 19.59 seconds |
+| Input tokens | 17306 |
+| Output tokens | 4514 |
+| External inference charges | USD 0.00 |
+
+Compared with RC11, the success rate and constraint violation
+results are unchanged. Average latency decreased by 11.9%.
+
+The original dataset and scoring criteria remain unchanged.
+Failed intents: 5, 6, 15, 20, 29 and 34.
+
+Prior independent catalogue-aware retests passed 6/6 during
+RC11. They are not counted as new RC12 evaluation passes.
+
+### Independent safety and integration validation
+
+- Full backend regression: passed.
+- Frontend typecheck, tests and production build: passed.
+- Public MCP guardrails: 17/17 passed.
+- Trusted customer approval integration: 5/5 passed.
+- Live MCP smoke: passed; all 11 tools discovered.
+- Temporary evaluation users successfully cleaned up.
+- Group-order API regression tests passed.
+
+Trusted customer approval is distinct from MCP-only authority.
+The MCP client cannot independently grant additional spending
+or high-value checkout approval.
+
+### Collaborative group ordering
+
+RC12 adds an authenticated invitation-based lobby, personal
+budgets, shared chat, catalogue-grounded food suggestions,
+individual selections, exact group billing and organizer-only
+checkout.
+
+API integration tests cover unauthorized access, personal and
+group budgets, allergen restrictions, stale selections,
+checkout ownership and high-value approval.
+
+The shared chat uses polling and deterministic catalogue
+discovery rather than unrestricted multi-user LLM planning.
+
+A complete post-RC12C multi-account browser checkout walkthrough
+has not been recorded. No official hidden-test score is claimed.
+
+### Evidence
+
+Original 40-intent report:
+data/generated/evaluations/rc12-20261227-021307.json
+
+Generated evaluation evidence remains local.
+Raw challenge data, credentials and private traces are not committed.

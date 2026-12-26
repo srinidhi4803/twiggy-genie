@@ -447,3 +447,12 @@ Collaborative endpoints use trusted, authenticated /api/groups REST routes
 and do not add or change MCP tools. Invite/plan capabilities are never placed
 in server URL paths or query strings; browser invitation links use URL fragments,
 and authenticated requests send the opaque token in the JSON body.
+
+## RC12 collaborative ordering and evaluation
+
+The current release supports persistent invitation-based group
+chats, individual budgets and organizer-controlled checkout.
+
+See EVALUATION.md for the latest 40-intent evaluation,
+MCP guardrails and trusted approval results, and ARCHITECTURE.md
+for the shared-chat implementation.

@@ -422,3 +422,36 @@ Deployment configuration must supply the required database,
 authentication, model-provider and MCP environment settings.
 
 No real payment processing or restaurant transactions are performed.
+
+## 22. RC12 collaborative shared chat
+
+The organizer creates an authenticated group with an expected
+participant count, shared budget and personal budget.
+
+Invited members set their own budgets and confirm readiness.
+The organizer's profile supplies the delivery location.
+Participant profile restrictions are applied automatically.
+
+After everyone is ready, the organizer starts the shared chat.
+Members can exchange messages, request catalogue recommendations
+and select multiple dishes within their declared personal caps.
+
+The backend independently enforces:
+
+- Membership and organizer authorization.
+- Personal and combined group budgets.
+- Shared diet and allergen restrictions.
+- Single-restaurant and delivery constraints.
+- Exact integer-paise bill calculation.
+- Profile, room and cart version validation.
+- Explicit organizer-only staging and final checkout approval.
+- Separate approval for orders above INR 2000.
+
+Shared conversations and selections are persisted in group room
+state. The Next.js workspace exposes group chats in the sidebar
+and displays personal selections and the combined bill separately.
+
+The existing personal ordering workflow and public MCP tools
+remain available.
+
+Database migration: f1a09c10a002.
