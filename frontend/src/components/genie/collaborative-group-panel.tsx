@@ -11,6 +11,7 @@ import {
   collaborativeApi,
   collaborativePlanIsCurrent,
   invitationUrl,
+  isSharedChatRoom,
   memberLabel,
   memberUpdateSchema,
   parseInviteInput,
@@ -26,6 +27,7 @@ import {
 } from "@/lib/collaborative-groups";
 
 import { BillRows } from "./group-order-panel";
+import { ChatLobby } from "./group-chat";
 
 const allergens = [
   ["peanut", "Peanuts"], ["tree_nut", "Tree nuts"], ["dairy", "Dairy"],
@@ -243,7 +245,7 @@ function Members({ room, disabled, onRemove }: {
           </div>
           <div className="collab-member-actions">
             <span className={`collab-status ${member.ready ? "collab-ready" : ""}`}>{member.ready ? "Ready" : "Not ready"}</span>
-            {room.role === "owner" && member.role !== "owner" && room.status === "OPEN" &&
+            {room.role === "owner" && member.role !== "owner" && room.status === "OPEN" && room.chat_phase !== "CHAT" &&
               <button type="button" className="text-button" disabled={disabled}
                 onClick={() => onRemove(member.user_id)}>Remove</button>}
           </div>
@@ -257,7 +259,7 @@ type SharedInvite = InviteGrant & { url: string };
 
 export function CollaborativeGroupPanel({
   user, cart, disabled, incomingInvite, onInviteHandled, onClose, onManual,
-  onPreferences, onApplied, onRefresh,
+  onPreferences, onApplied, onRefresh, initialRoom, onOpenChat,
 }: {
   user: User;
   cart: Cart | null;
@@ -269,6 +271,8 @@ export function CollaborativeGroupPanel({
   onPreferences: () => void;
   onApplied: (result: GroupApplyResult, labels: Record<string, string>) => void;
   onRefresh: () => Promise<void>;
+  initialRoom?: RoomView | null;
+  onOpenChat: (room: RoomView) => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const review = useRef<HTMLElement>(null);
@@ -279,8 +283,11 @@ export function CollaborativeGroupPanel({
   const [syncWarning, setSyncWarning] = useState("");
   const [notice, setNotice] = useState("");
   const [rooms, setRooms] = useState<RoomSummary[]>([]);
-  const [room, setRoom] = useState<RoomView | null>(null);
+  const [room, setRoom] = useState<RoomView | null>(initialRoom ?? null);
   const [title, setTitle] = useState("Group order");
+  const [groupBudget, setGroupBudget] = useState("1000");
+  const [personalBudget, setPersonalBudget] = useState("500");
+  const [expectedMembers, setExpectedMembers] = useState("2");
   const [inviteInput, setInviteInput] = useState("");
   const [invite, setInvite] = useState<SharedInvite | null>(null);
   const [plan, setPlan] = useState<GroupPlan | null>(null);
@@ -324,6 +331,7 @@ export function CollaborativeGroupPanel({
       const started = epoch.current;
       void collaborativeApi.get(currentId, controller.signal).then((updated) => {
         if (!controller.signal.aborted && epoch.current === started && !active.current) {
+          if (isSharedChatRoom(updated)) { onOpenChat(updated); return; }
           setRoom(updated);
           setSyncWarning("");
         }
@@ -339,7 +347,7 @@ export function CollaborativeGroupPanel({
       controller.abort();
       window.clearInterval(timer);
     };
-  }, [currentId]);
+  }, [currentId, onOpenChat]);
 
   function discardPlan() {
     setPlan(null);
@@ -348,6 +356,7 @@ export function CollaborativeGroupPanel({
   }
 
   function enter(updated: RoomView) {
+    if (isSharedChatRoom(updated)) { onOpenChat(updated); return; }
     setRoom(updated);
     setInvite(null);
     setSyncWarning("");
@@ -380,7 +389,7 @@ export function CollaborativeGroupPanel({
   function create(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     void run(async () => {
-      const result = await collaborativeApi.create({ title, budget: null, max_eta_minutes: 60, split_mode: "by_item" });
+      const result = await collaborativeApi.createChat({ title, budget: Number(groupBudget), personal_budget: Number(personalBudget), expected_members: Number(expectedMembers), max_eta_minutes: 60, split_mode: "by_item" });
       enter(result.group);
       saveInvite(result.invite);
       setNotice("Group created. Share the invitation with your participants.");
@@ -398,7 +407,7 @@ export function CollaborativeGroupPanel({
       enter(updated);
       setInviteInput("");
       if (fromLink || incomingInvite) onInviteHandled();
-      setNotice("You joined the group. Review your preferences and mark yourself ready.");
+      setNotice("You joined the group. Set your personal budget and mark yourself ready.");
     });
   }
 
@@ -431,6 +440,7 @@ export function CollaborativeGroupPanel({
     if (!room) return;
     void run(async () => {
       const updated = await collaborativeApi.get(room.id);
+      if (isSharedChatRoom(updated)) { onOpenChat(updated); return; }
       setRoom(updated);
       setSyncWarning("");
       if (updated.version !== room.version) discardPlan();
@@ -517,6 +527,9 @@ export function CollaborativeGroupPanel({
                 <label className="field">Group name
                   <input value={title} maxLength={80} required onChange={(e) => setTitle(e.target.value)} disabled={working}/>
                 </label>
+                <label className="field">Group budget (₹)<input type="number" min="1" max="21474836" required value={groupBudget} onChange={e => setGroupBudget(e.target.value)} disabled={working}/></label>
+                <label className="field">Your personal budget (₹)<input type="number" min="1" max={groupBudget} required value={personalBudget} onChange={e => setPersonalBudget(e.target.value)} disabled={working}/></label>
+                <label className="field">Participants including you<input type="number" min="2" max="20" required value={expectedMembers} onChange={e => setExpectedMembers(e.target.value)} disabled={working}/></label>
                 <button type="submit" className="primary-button" disabled={working || !title.trim()}>Create and invite</button>
               </form>
             </section>
@@ -567,7 +580,7 @@ export function CollaborativeGroupPanel({
             </div>
           </section>
 
-          {owner && open && <section className="collab-section">
+          {owner && open && room.chat_phase !== "CHAT" && <section className="collab-section">
             <div className="group-section-heading">
               <h3>Invite participants</h3>
               {room.invite_expires_at && <span>Invitation available</span>}
@@ -612,7 +625,7 @@ export function CollaborativeGroupPanel({
           </section>}
 
           <section className="collab-section">
-            <div className="group-section-heading"><h3>Participants</h3><span>{room.members.length}/20</span></div>
+            <div className="group-section-heading"><h3>Participants</h3><span>{room.members.length}/{room.expected_members ?? 20}</span></div>
             <Members room={room} disabled={working} onRemove={(id) => {
               if (!window.confirm("Remove this participant and revoke the current invitation link?")) return;
               void run(async () => {
@@ -621,7 +634,17 @@ export function CollaborativeGroupPanel({
             }}/>
           </section>
 
-          {open && self?.preferences && <section className="collab-section">
+          {room.workflow === "chat" && open && room.chat_phase === "LOBBY" &&
+            <ChatLobby key={room.id + JSON.stringify(room.settings) + self?.effective_budget + room.expected_members}
+              room={room} disabled={working || disabled || !!syncWarning} onUpdate={updated => {
+                epoch.current++;
+                if (isSharedChatRoom(updated)) onOpenChat(updated);
+                else setRoom(updated);
+              }}/>}
+          {isSharedChatRoom(room) && <button className="primary-button" type="button"
+            onClick={() => onOpenChat(room)}>Open shared conversation</button>}
+
+          {open && room.workflow === "preferences" && self?.preferences && <section className="collab-section">
             <div className="group-section-heading">
               <h3>Your meal preferences</h3>
               <span>{self.ready && !memberDirty ? "Ready" : "Needs confirmation"}</span>
@@ -639,7 +662,7 @@ export function CollaborativeGroupPanel({
               }}/>
           </section>}
 
-          {open && owner && <section className="collab-section">
+          {open && owner && room.workflow === "preferences" && <section className="collab-section">
             <div className="group-section-heading"><h3>Group settings</h3></div>
             <SettingsForm key={room.id + JSON.stringify(room.settings)} initial={room.settings} disabled={working}
               onDirty={() => { setSettingsDirty(true); discardPlan(); }}
@@ -688,7 +711,7 @@ export function CollaborativeGroupPanel({
             </>}
           </section>}
 
-          {open && !owner && <p className="group-note">Only the organizer builds the plan, stages the cart and approves checkout. Your own cart is unchanged.</p>}
+          {open && !owner && room.workflow === "preferences" && <p className="group-note">Only the organizer builds the plan, stages the cart and approves checkout. Your own cart is unchanged.</p>}
           <div className="collab-footer">
             {owner && room.status !== "CLOSED" && <button type="button" className="text-button collab-danger" disabled={working}
               onClick={() => {

@@ -5,8 +5,11 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, FastAPI, Response
 
 from backend.auth.router import Authenticated, Database, no_cache
-from backend.collaborative_groups import service
+from backend.collaborative_groups import chat, service
+from backend.collaborative_groups.chat_schemas import ChatChoose, ChatSend, ChatStage, ChatView, ChoiceReady
 from backend.collaborative_groups.schemas import (
+    ChatLobbyUpdate,
+    ChatRoomCreate,
     InviteGrant,
     JoinRequest,
     MemberUpdate,
@@ -31,6 +34,74 @@ def list_groups(principal: Authenticated, session: Database):
 @router.post("", response_model=RoomCreated, status_code=201)
 def create_group(request: RoomSettings, principal: Authenticated, session: Database):
     result = service.create_room(session, principal.user_id, request)
+    session.commit()
+    return result
+
+
+@router.post("/chat", response_model=RoomCreated, status_code=201)
+def create_chat_group(request: ChatRoomCreate, principal: Authenticated, session: Database):
+    result = service.create_chat_room(session, principal.user_id, request)
+    session.commit()
+    return result
+
+
+@router.put("/{group_id}/lobby/settings", response_model=RoomView)
+def chat_settings(group_id: UUID, request: ChatRoomCreate, principal: Authenticated, session: Database):
+    result = service.update_chat_settings(session, principal.user_id, group_id, request)
+    session.commit()
+    return result
+
+
+@router.put("/{group_id}/lobby/me", response_model=RoomView)
+def chat_lobby(group_id: UUID, request: ChatLobbyUpdate, principal: Authenticated, session: Database):
+    result = service.update_chat_lobby(session, principal.user_id, group_id, request)
+    session.commit()
+    return result
+
+
+@router.post("/{group_id}/start", response_model=RoomView)
+def start_chat(group_id: UUID, principal: Authenticated, session: Database):
+    result = service.start_chat(session, principal.user_id, group_id)
+    session.commit()
+    return result
+
+
+@router.post("/{group_id}/reopen", response_model=RoomView)
+def reopen_chat(group_id: UUID, principal: Authenticated, session: Database):
+    result = service.reopen_chat_lobby(session, principal.user_id, group_id)
+    session.commit()
+    return result
+
+
+@router.get("/{group_id}/chat", response_model=ChatView)
+def get_chat(group_id: UUID, principal: Authenticated, session: Database):
+    return chat.get(session, principal.user_id, group_id)
+
+
+@router.post("/{group_id}/chat/messages", response_model=ChatView)
+def send_chat(group_id: UUID, request: ChatSend, principal: Authenticated, session: Database):
+    result = chat.send(session, principal.user_id, group_id, request)
+    session.commit()
+    return result
+
+
+@router.put("/{group_id}/chat/choices", response_model=ChatView)
+def choose_chat(group_id: UUID, request: ChatChoose, principal: Authenticated, session: Database):
+    result = chat.choose(session, principal.user_id, group_id, request)
+    session.commit()
+    return result
+
+
+@router.put("/{group_id}/chat/ready", response_model=ChatView)
+def ready_chat(group_id: UUID, request: ChoiceReady, principal: Authenticated, session: Database):
+    result = chat.ready(session, principal.user_id, group_id, request)
+    session.commit()
+    return result
+
+
+@router.post("/{group_id}/chat/stage", response_model=GroupApplyResult)
+def stage_chat(group_id: UUID, request: ChatStage, principal: Authenticated, session: Database):
+    result = chat.stage(session, principal.user_id, group_id, request)
     session.commit()
     return result
 

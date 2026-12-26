@@ -15,6 +15,9 @@ from sqlalchemy.orm import Session
 from backend.auth.security import AuthError, token_digest
 from backend.cart.service import DIET_STRENGTH, lock_profile
 from backend.collaborative_groups.schemas import (
+    ChatLobbyState,
+    ChatLobbyUpdate,
+    ChatRoomCreate,
     InviteGrant,
     MemberPreferences,
     MemberUpdate,
@@ -71,6 +74,43 @@ def _ensure_open(room):
         raise AuthError("GROUP_NOT_OPEN", "This group is no longer open for changes", 409)
 
 
+def _chat_state(room):
+    return ChatLobbyState.model_validate(room.chat_state) if room.chat_state is not None else None
+
+
+def _require_lobby(room):
+    state = _chat_state(room)
+    if state is None:
+        raise AuthError("GROUP_CHAT_REQUIRED", "This is a manual group room", 409)
+    if state.phase != "LOBBY":
+        raise AuthError("GROUP_CHAT_STARTED", "The group chat has already started", 409)
+    return state
+
+
+def _ensure_membership_open(room):
+    _ensure_open(room)
+    if room.chat_state is not None:
+        _require_lobby(room)
+
+
+def _ensure_manual(room):
+    if room.chat_state is not None:
+        raise AuthError(
+            "GROUP_CHAT_WORKFLOW_REQUIRED",
+            "Use the group chat workflow instead of the manual group planner",
+            409,
+        )
+
+
+def _validate_profile_allergens(session, profiles):
+    supported = set(session.scalars(select(Allergen.code)).all())
+    if any(
+        {entry.allergen_code for entry in profile.allergens} - supported
+        for profile in profiles
+    ):
+        raise PolicyViolation("UNSUPPORTED_ALLERGEN", "Catalogue allergen coverage is insufficient")
+
+
 def _clear_plan(room):
     room.plan_digest = None
     room.plan_expires_at = None
@@ -118,20 +158,23 @@ def _ready(member, user, profile):
     )
 
 
-def _effective_preferences(preferences, profile):
+def _effective_preferences(preferences, profile, *, chat=False):
     diets = [profile.diet]
     if preferences.diet is not None:
         diets.append(preferences.diet)
     allergens = sorted(
         {entry.allergen_code for entry in profile.allergens} | set(preferences.allergens)
     )
-    budget = profile.default_budget_paise // 100
-    if preferences.budget is not None:
+    # Chat rooms have an independently declared personal budget. This is a
+    # selection/bill-share constraint, NOT cart or payment authorization.
+    budget = preferences.budget if chat else profile.default_budget_paise // 100
+    if not chat and preferences.budget is not None:
         budget = min(budget, preferences.budget)
     return max(diets, key=DIET_STRENGTH.__getitem__), allergens, budget
 
 
 def _summary(room, user_id):
+    chat = _chat_state(room)
     return RoomSummary(
         id=room.id,
         title=room.title,
@@ -139,11 +182,15 @@ def _summary(room, user_id):
         role="owner" if room.owner_id == user_id else "member",
         version=room.version,
         created_at=room.created_at,
+        workflow="chat" if chat else "preferences",
+        chat_phase=chat.phase if chat else None,
+        expected_members=chat.expected_members if chat else None,
     )
 
 
 def _view(session, room, user_id):
     owner = room.owner_id == user_id
+    chat = _chat_state(room)
     rows = _members(session, room)
     owner_profile = next((p for _, u, p in rows if u.id == room.owner_id), None)
     if owner_profile is None:
@@ -153,7 +200,7 @@ def _view(session, room, user_id):
         visible = owner or user.id == user_id
         preferences = MemberPreferences.model_validate(member.preferences)
         diet, allergens, budget = (
-            _effective_preferences(preferences, profile)
+            _effective_preferences(preferences, profile, chat=chat is not None)
             if visible and profile is not None
             else (None, None, None)
         )
@@ -180,6 +227,7 @@ def _view(session, room, user_id):
         owner_budget=owner_profile.default_budget_paise // 100 if owner else None,
         invite_expires_at=room.invite_expires_at if owner else None,
         members=members,
+        chat_started_at=chat.started_at if chat else None,
         staged_result=(
             GroupApplyResult.model_validate(room.staged_result)
             if owner and room.staged_result is not None
@@ -217,6 +265,125 @@ def create_room(session, user_id, settings):
     return RoomCreated(group=_view(session, room, user_id), invite=invite)
 
 
+def _settings_for_chat(request):
+    return RoomSettings.model_validate(
+        request.model_dump(exclude={"personal_budget", "expected_members"})
+    )
+
+
+def create_chat_room(session, user_id, request: ChatRoomCreate):
+    account(session, user_id)
+    profile = lock_profile(session, user_id)
+    _validate_profile_allergens(session, [profile])
+    settings = _settings_for_chat(request)
+    chat = ChatLobbyState(expected_members=request.expected_members)
+    room = GroupRoom(
+        owner_id=user_id, title=settings.title, settings=settings.model_dump(mode="json"),
+        chat_state=chat.model_dump(mode="json"),
+    )
+    session.add(room)
+    session.flush()
+    member = _new_member(room, user_id)
+    member.preferences = MemberPreferences(budget=request.personal_budget).model_dump(mode="json")
+    member.ready_profile_version = profile.version
+    session.add(member)
+    invite = _new_invite(room)
+    session.flush()
+    return RoomCreated(group=_view(session, room, user_id), invite=invite)
+
+
+def update_chat_settings(session, user_id, group_id, request: ChatRoomCreate):
+    room = _room(session, group_id, user_id, owner_only=True, write=True)
+    _ensure_open(room)
+    _require_lobby(room)
+    rows = _members(session, room, lock_profiles=True)
+    _validate_profile_allergens(session, [profile for _, _, profile in rows])
+    if len(rows) > request.expected_members:
+        raise AuthError("GROUP_SIZE_CONFLICT", "The group already has more participants", 409)
+    if any(
+        (MemberPreferences.model_validate(member.preferences).budget or 0) > request.budget
+        for member, user, _ in rows if user.id != user_id
+    ):
+        raise AuthError(
+            "GROUP_BUDGET_CONFLICT", "A participant's declared budget exceeds the new group budget", 409
+        )
+    settings = _settings_for_chat(request)
+    room.title = settings.title
+    room.settings = settings.model_dump(mode="json")
+    room.chat_state = ChatLobbyState(expected_members=request.expected_members).model_dump(mode="json")
+    for member, user, profile in rows:
+        if user.id == user_id:
+            member.preferences = MemberPreferences(budget=request.personal_budget).model_dump(mode="json")
+            member.ready_profile_version = profile.version
+        else:
+            # A changed group cap or invitation size requires renewed readiness.
+            member.ready_profile_version = None
+    _changed(room)
+    session.flush()
+    return _view(session, room, user_id)
+
+
+def update_chat_lobby(session, user_id, group_id, request: ChatLobbyUpdate):
+    room = _room(session, group_id, user_id, write=True)
+    _ensure_open(room)
+    _require_lobby(room)
+    settings = RoomSettings.model_validate(room.settings)
+    if settings.budget is None or request.budget > settings.budget:
+        raise AuthError("GROUP_PERSONAL_BUDGET_EXCEEDED", "Personal budget exceeds group budget", 422)
+    profile = lock_profile(session, user_id)
+    _validate_profile_allergens(session, [profile])
+    member = session.get(GroupRoomMember, (room.id, user_id))
+    member.preferences = MemberPreferences(budget=request.budget).model_dump(mode="json")
+    member.ready_profile_version = profile.version if request.ready else None
+    _changed(room)
+    session.flush()
+    return _view(session, room, user_id)
+
+
+def start_chat(session, user_id, group_id):
+    room = _room(session, group_id, user_id, owner_only=True, write=True)
+    _ensure_open(room)
+    state = _require_lobby(room)
+    rows = _members(session, room, lock_profiles=True)
+    if len(rows) != state.expected_members:
+        raise AuthError("GROUP_MEMBERS_REQUIRED", "Wait until all expected participants join", 409)
+    settings = RoomSettings.model_validate(room.settings)
+    if not all(
+        _ready(member, user, profile)
+        and settings.budget is not None
+        and (budget := MemberPreferences.model_validate(member.preferences).budget) is not None
+        and budget <= settings.budget
+        for member, user, profile in rows
+    ):
+        raise AuthError("GROUP_NOT_READY", "Every participant must confirm their current budget and profile", 409)
+    _validate_profile_allergens(session, [profile for _, _, profile in rows])
+    room.chat_state = ChatLobbyState(
+        phase="CHAT", expected_members=state.expected_members,
+        started_at=datetime.now(UTC), profile_versions=_profile_versions(rows),
+    ).model_dump(mode="json")
+    # Freeze membership and invalidate outstanding invitations in the same transaction.
+    room.invite_digest = None
+    room.invite_expires_at = None
+    _changed(room)
+    session.flush()
+    return _view(session, room, user_id)
+
+
+def reopen_chat_lobby(session, user_id, group_id):
+    """Return to setup after a profile change or abandoned chat."""
+    room = _room(session, group_id, user_id, owner_only=True, write=True)
+    _ensure_open(room)
+    state = _chat_state(room)
+    if state is None or state.phase != "CHAT":
+        raise AuthError("GROUP_CHAT_NOT_STARTED", "There is no active group chat", 409)
+    room.chat_state = ChatLobbyState(expected_members=state.expected_members).model_dump(mode="json")
+    for member, _, _ in _members(session, room):
+        member.ready_profile_version = None
+    _changed(room)
+    session.flush()
+    return _view(session, room, user_id)
+
+
 def list_rooms(session, user_id):
     account(session, user_id)
     rooms = session.scalars(
@@ -235,7 +402,7 @@ def get_room(session, user_id, group_id):
 
 def rotate_invite(session, user_id, group_id):
     room = _room(session, group_id, user_id, owner_only=True, write=True)
-    _ensure_open(room)
+    _ensure_membership_open(room)
     invite = _new_invite(room)
     _changed(room)
     return invite
@@ -243,7 +410,7 @@ def rotate_invite(session, user_id, group_id):
 
 def revoke_invite(session, user_id, group_id):
     room = _room(session, group_id, user_id, owner_only=True, write=True)
-    _ensure_open(room)
+    _ensure_membership_open(room)
     room.invite_digest = None
     room.invite_expires_at = None
     _changed(room)
@@ -265,9 +432,13 @@ def join_room(session, user_id, invite_token):
         or room.invite_expires_at <= datetime.now(UTC)
     ):
         raise _invalid_invite()
+    chat = _chat_state(room)
+    if chat is not None and chat.phase != "LOBBY":
+        raise _invalid_invite()
     if session.get(GroupRoomMember, (room.id, user_id)) is None:
-        if len(_members(session, room)) >= MAX_MEMBERS:
-            raise AuthError("GROUP_FULL", "This group already has 20 participants", 409)
+        capacity = chat.expected_members if chat else MAX_MEMBERS
+        if len(_members(session, room)) >= capacity:
+            raise AuthError("GROUP_FULL", "This group already has its expected participants", 409)
         lock_profile(session, user_id)
         session.add(_new_member(room, user_id))
         _changed(room)
@@ -278,6 +449,7 @@ def join_room(session, user_id, invite_token):
 def update_settings(session, user_id, group_id, settings: RoomSettings):
     room = _room(session, group_id, user_id, owner_only=True, write=True)
     _ensure_open(room)
+    _ensure_manual(room)
     room.title = settings.title
     room.settings = settings.model_dump(mode="json")
     _changed(room)
@@ -288,6 +460,7 @@ def update_settings(session, user_id, group_id, settings: RoomSettings):
 def update_member(session, user_id, group_id, request: MemberUpdate):
     room = _room(session, group_id, user_id, write=True)
     _ensure_open(room)
+    _ensure_manual(room)
     profile = lock_profile(session, user_id)
     preferences = MemberPreferences.model_validate(request.model_dump(exclude={"ready"}))
     _, allergens, _ = _effective_preferences(preferences, profile)
@@ -304,7 +477,7 @@ def update_member(session, user_id, group_id, request: MemberUpdate):
 
 def remove_member(session, user_id, group_id, member_id):
     room = _room(session, group_id, user_id, owner_only=True, write=True)
-    _ensure_open(room)
+    _ensure_membership_open(room)
     if member_id == room.owner_id:
         raise AuthError("GROUP_OWNER_CANNOT_LEAVE", "Close the group instead", 409)
     member = session.get(GroupRoomMember, (room.id, member_id))
@@ -324,6 +497,15 @@ def leave_room(session, user_id, group_id):
     _ensure_open(room)
     if room.owner_id == user_id:
         raise AuthError("GROUP_OWNER_CANNOT_LEAVE", "Close the group instead", 409)
+    state = _chat_state(room)
+    if state is not None and state.phase == "CHAT":
+        # A member may always withdraw from an unstaged order. This revokes the
+        # active readiness snapshot and requires a new start with all members.
+        room.chat_state = ChatLobbyState(expected_members=state.expected_members).model_dump(mode="json")
+        room.invite_digest = None
+        room.invite_expires_at = None
+        for member, _, _ in _members(session, room):
+            member.ready_profile_version = None
     session.delete(session.get(GroupRoomMember, (room.id, user_id)))
     _changed(room)
     session.flush()
@@ -380,6 +562,7 @@ def _request_for_room(room, rows):
 def plan_room(session, user_id, group_id):
     room = _room(session, group_id, user_id, owner_only=True, write=True)
     _ensure_open(room)
+    _ensure_manual(room)
     rows = _members(session, room, lock_profiles=True)
     request = _request_for_room(room, rows)
     _clear_plan(room)
@@ -403,6 +586,7 @@ def plan_room(session, user_id, group_id):
 def apply_room(session, user_id, group_id, token):
     room = _room(session, group_id, user_id, owner_only=True, write=True)
     _ensure_open(room)
+    _ensure_manual(room)
     if (
         room.plan_digest is None
         or not secrets.compare_digest(room.plan_digest, token_digest(token))

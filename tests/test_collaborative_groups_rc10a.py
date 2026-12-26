@@ -372,3 +372,305 @@ def test_invite_and_inner_capabilities_are_redacted():
         "plan_digest": "[REDACTED]",
         "total": 250,
     }
+
+
+def chat_room(owner, *, expected=2, budget=1500, personal=300):
+    created = owner.post(
+        "/api/groups/chat",
+        {
+            "title": "Chat lunch",
+            "budget": budget,
+            "personal_budget": personal,
+            "expected_members": expected,
+        },
+        201,
+    )
+    return created, f"/api/groups/{created['group']['id']}", created["invite"]["invite_token"]
+
+
+def test_chat_lobby_separates_group_and_personal_budget_and_preserves_privacy(actors):
+    owner, guest, outsider = actors
+    created, base, invite = chat_room(owner)
+    room = created["group"]
+    assert room["workflow"] == "chat"
+    assert room["chat_phase"] == "LOBBY" and room["expected_members"] == 2
+    assert room["settings"]["budget"] == 1500
+    assert room["delivery_address"] == owner.profile["address_line"]
+    assert room["members"][0]["effective_allergens"] == ["peanut"]
+    assert room["members"][0]["effective_budget"] == 300
+    assert room["members"][0]["ready"]
+    assert room["owner_budget"] == 500
+    assert owner.get("/api/cart")["budget_paise"] == 50000
+
+    guest_room = guest.post("/api/groups/join", {"invite_token": invite})
+    own_record = next(m for m in guest_room["members"] if m["is_self"])
+    assert own_record["effective_budget"] is None and not own_record["ready"]
+    assert own_record["effective_diet"] == "jain"
+    assert set(own_record["effective_allergens"]) == {"dairy", "egg"}
+    assert guest_room["delivery_address"] is None
+    assert guest_room["owner_budget"] is None
+    assert next(m for m in guest_room["members"] if not m["is_self"])["preferences"] is None
+
+    outsider.get(base, 404)
+    outsider.post("/api/groups/join", {"invite_token": invite}, 409)
+    guest.put(base + "/settings", {"budget": 2000}, 403)
+    guest.put(base + "/me", {"ready": True, "diet": "nonveg"}, 409)
+    guest.put(base + "/lobby/me", {"budget": 400, "ready": True, "allergens": []}, 422)
+    guest.put(base + "/lobby/me", {"budget": 1501, "ready": True}, 422)
+    guest.put(base + "/lobby/me", {"budget": 400, "ready": True})
+    host = owner.get(base)
+    member = next(m for m in host["members"] if m["email"] == guest.email)
+    assert member["effective_budget"] == 400
+    assert member["effective_diet"] == "jain"
+    assert set(member["effective_allergens"]) == {"dairy", "egg"}
+    # Room-specific declared cap never changes the customer's saved account budget.
+    assert guest.get("/api/cart")["budget_paise"] == 25000
+
+
+def test_chat_start_requires_owner_all_expected_ready_and_current_profiles(actors):
+    owner, guest, outsider = actors
+    _, base, invite = chat_room(owner, expected=3)
+    owner.post(base + "/start", status=409)
+    guest.post("/api/groups/join", {"invite_token": invite})
+    guest.put(base + "/lobby/me", {"budget": 200, "ready": True})
+    owner.post(base + "/start", status=409)
+    outsider.post("/api/groups/join", {"invite_token": invite})
+    guest.post(base + "/start", status=403)
+    owner.post(base + "/start", status=409)
+    outsider.put(base + "/lobby/me", {"budget": 300, "ready": True})
+    guest.profile_change(allergens=["egg", "dairy", "soy"])
+    owner.post(base + "/start", status=409)
+    guest.put(base + "/lobby/me", {"budget": 200, "ready": True})
+
+    started = owner.post(base + "/start")
+    assert started["chat_phase"] == "CHAT" and started["chat_started_at"]
+    assert started["invite_expires_at"] is None
+    assert guest.get(base)["chat_phase"] == "CHAT"
+    assert all(member["ready"] for member in started["members"])
+    owner.post(base + "/start", status=409)
+    outsider.post("/api/groups/join", {"invite_token": invite}, 404)
+    owner.post(base + "/invite", status=409)
+    owner.delete(base + f"/members/{guest.id}", 409)
+    guest.put(base + "/lobby/me", {"budget": 100, "ready": True}, 409)
+    # The manual workflow cannot stage a cart from budget readiness alone.
+    assert owner.post(base + "/plan", status=409)["detail"]["code"] == "GROUP_CHAT_WORKFLOW_REQUIRED"
+    assert owner.get("/api/cart")["items"] == [] and guest.get("/api/cart")["items"] == []
+
+    guest.delete(base + "/me", 204)
+    lobby = owner.get(base)
+    assert lobby["chat_phase"] == "LOBBY"
+    assert len(lobby["members"]) == 2 and not any(m["ready"] for m in lobby["members"])
+    guest.get(base, 404)
+
+
+def test_chat_room_settings_edits_reset_readiness_and_allow_owner_reopen(actors):
+    owner, guest, _ = actors
+    _, base, invite = chat_room(owner)
+    guest.post("/api/groups/join", {"invite_token": invite})
+    guest.put(base + "/lobby/me", {"budget": 200, "ready": True})
+    settings = {"title": "Updated lunch", "budget": 1200, "personal_budget": 350, "expected_members": 2}
+    guest.put(base + "/lobby/settings", settings, 403)
+    room = owner.put(base + "/lobby/settings", settings)
+    assert room["settings"]["budget"] == 1200
+    assert room["title"] == "Updated lunch"
+    assert not next(m for m in room["members"] if m["role"] == "member")["ready"]
+    owner.post(base + "/start", status=409)
+    guest.put(base + "/lobby/me", {"budget": 200, "ready": True})
+    owner.post(base + "/start")
+    guest.post(base + "/reopen", status=403)
+    room = owner.post(base + "/reopen")
+    assert room["chat_phase"] == "LOBBY" and room["chat_started_at"] is None
+    assert not any(m["ready"] for m in room["members"])
+    assert owner.get("/api/cart")["budget_paise"] == 50000
+
+
+def test_invalid_chat_creation_rejected(actors):
+    owner, _, _ = actors
+    for payload in [
+        {"personal_budget": 300, "expected_members": 2},
+        {"budget": 1000, "personal_budget": 1001, "expected_members": 2},
+        {"budget": 1000, "personal_budget": 300, "expected_members": 1},
+        {"budget": 1000, "personal_budget": 300, "expected_members": 21},
+        {"budget": 1000, "personal_budget": 300, "expected_members": 2, "address_line": "spoofed"},
+    ]:
+        owner.post("/api/groups/chat", payload, 422)
+
+
+def open_shared_chat(owner, guest, *, group_budget=1500, owner_budget=300, guest_budget=400):
+    _, base, invite = chat_room(owner, budget=group_budget, personal=owner_budget)
+    guest.post("/api/groups/join", {"invite_token": invite})
+    guest.put(base + "/lobby/me", {"budget": guest_budget, "ready": True})
+    owner.post(base + "/start")
+    return base + "/chat"
+
+
+def ask_group(customer, path, text="suggest Jain Bowl", quantity=1):
+    chat = customer.get(path)
+    return customer.post(path + "/messages", {
+        "started_at": chat["started_at"], "request_id": str(uuid4()),
+        "text": text, "ask_genie": True, "quantity": quantity,
+    })
+
+
+def choose_group(customer, path, dish, quantity=1, status=200):
+    return customer.put(path + "/choices", {
+        "expected_version": customer.get(path)["version"],
+        "items": [{"dish_id": dish["id"], "quantity": quantity,
+                   "expected_unit_price_paise": dish["price_paise"]}],
+    }, status)
+
+
+def confirm_choices(customer, path):
+    return customer.put(path + "/ready", {
+        "expected_version": customer.get(path)["version"], "ready": True,
+    })
+
+
+def stage_body(owner, path, *, approve=False):
+    chat = owner.get(path)
+    return {"expected_version": chat["version"],
+            "expected_cart_version": owner.get("/api/cart")["version"],
+            "expected_total_paise": chat["total_paise"],
+            "authorize_group_budget": approve}
+
+
+def test_shared_chat_messages_and_isolated_selection(actors):
+    owner, guest, outsider = actors
+    path = open_shared_chat(owner, guest)
+    outsider.get(path, 404)
+    chat = owner.get(path)
+    payload = {"started_at": chat["started_at"], "request_id": str(uuid4()), "text": "Lunch?"}
+    guest.post(path + "/messages", {**payload, "sender_id": owner.id}, 422)
+    guest.post(path + "/messages", payload)
+    guest.post(path + "/messages", payload)  # idempotent retry
+    seen = owner.get(path)
+    assert len(seen["messages"]) == 1 and seen["messages"][0]["sender_id"] == guest.id
+    assert next(p for p in guest.get(path)["people"] if p["user_id"] == owner.id)["budget_paise"] is None
+    response = ask_group(guest, path)
+    options = response["messages"][-1]["options"]
+    assert [o["dish"]["name"] for o in options] == ["Jain Bowl"]
+    dish = options[0]["dish"]
+    assert owner.get(path)["messages"][-1]["options"] == options
+    choose_group(guest, path, dish, quantity=3)
+    choose_group(guest, path, dish, quantity=4, status=422)
+    assert guest.get(path)["total_paise"] == 37500
+    forged = {"expected_version": guest.get(path)["version"], "items": [], "user_id": owner.id}
+    guest.put(path + "/choices", forged, 422)
+    assert owner.get("/api/cart")["items"] == guest.get("/api/cart")["items"] == []
+    choose_group(owner, path, dish, quantity=2)
+    confirm_choices(owner, path)
+    confirm_choices(guest, path)
+    assert owner.get(path)["all_confirmed"]
+    # Only the organizer may stage, even with the exact public bill.
+    guest.post(path + "/stage", stage_body(guest, path, approve=True), 403)
+    owner.post(path + "/stage", stage_body(owner, path), 422)
+    staged = owner.post(path + "/stage", stage_body(owner, path, approve=True))
+    assert staged["cart"]["total_paise"] == 62500
+    assert staged["cart"]["items"][0]["quantity"] == 5
+    assert sorted(a["share_paise"] for a in staged["allocations"]) == [25000, 37500]
+    assert guest.get("/api/cart")["items"] == []
+    assert guest.get(path)["status"] == "STAGED"
+    guest.put(path + "/choices", {"expected_version": guest.get(path)["version"], "items": []}, 409)
+    preview = owner.post("/api/orders/preview")
+    assert preview["delivery_address"] == owner.profile["address_line"]
+    body = {"confirmation_id": preview["confirmation_id"]}
+    guest.post("/api/orders/place", body, 422)
+    placed = owner.post("/api/orders/place", body)
+    assert placed["total_paise"] == 62500
+    assert guest.get(path)["placed_at"] is not None
+    assert owner.get("/api/auth/me")["profile"]["budget"] == 500
+
+
+def test_shared_chat_group_cap_allergens_stale_version_and_profile(actors):
+    owner, guest, _ = actors
+    path = open_shared_chat(owner, guest, group_budget=400, owner_budget=300, guest_budget=300)
+    dish = ask_group(guest, path)["messages"][-1]["options"][0]["dish"]
+    with get_session_factory().begin() as db:
+        unsafe = db.scalar(select(Dish).where(Dish.restaurant_id == dish["restaurant_id"], Dish.name == "Peanut Bowl"))
+        bad = {"id": unsafe.id, "price_paise": unsafe.price_paise}
+    choose_group(guest, path, bad, status=422)
+    old = owner.get(path)["version"]
+    choose_group(guest, path, dish, quantity=2)
+    owner.put(path + "/choices", {"expected_version": old, "items": []}, 409)
+    choose_group(owner, path, dish, quantity=2, status=422)
+    choose_group(owner, path, dish)
+    confirm_choices(owner, path)
+    confirm_choices(guest, path)
+    choose_group(guest, path, dish, quantity=1)
+    assert not owner.get(path)["all_confirmed"]
+    owner.post(path + "/stage", stage_body(owner, path), 409)
+    guest.profile_change(allergens=["dairy", "egg", "soy"])
+    assert not owner.get(path)["profiles_current"]
+    choose_group(owner, path, dish, status=409)
+    owner.post(path.rsplit("/", 1)[0] + "/reopen")
+    owner.get(path, 409)
+
+
+def test_shared_chat_high_value_and_post_stage_profile_recheck(actors):
+    owner, guest, _ = actors
+    path = open_shared_chat(owner, guest, group_budget=3000, owner_budget=1500, guest_budget=1500)
+    dish = ask_group(owner, path)["messages"][-1]["options"][0]["dish"]
+    choose_group(owner, path, dish, quantity=10)
+    choose_group(guest, path, dish, quantity=10)
+    confirm_choices(owner, path)
+    confirm_choices(guest, path)
+    staged = owner.post(path + "/stage", stage_body(owner, path, approve=True))
+    assert staged["cart"]["total_paise"] == 250000
+    preview = owner.post("/api/orders/preview")
+    body = {"confirmation_id": preview["confirmation_id"]}
+    assert preview["requires_additional_approval"]
+    assert owner.post("/api/orders/place", body, 422)["detail"]["code"] == "HIGH_VALUE_APPROVAL_REQUIRED"
+    guest.post("/api/orders/approve-high-value", body, 422)
+    owner.post("/api/orders/approve-high-value", body)
+    guest.profile_change(allergens=["dairy", "egg", "soy"])
+    assert owner.post("/api/orders/place", body, 422)["detail"]["code"] == "STALE_GROUP_CHECKOUT"
+    assert owner.get("/api/cart")["total_paise"] == 250000
+    assert guest.get(path)["placed_at"] is None
+
+
+def test_shared_chat_multiple_items_price_change_and_exact_checkout(actors):
+    owner, guest, _ = actors
+    path = open_shared_chat(owner, guest)
+    first = ask_group(owner, path)["messages"][-1]["options"][0]["dish"]
+    second_id = first["id"][:-1] + "H"
+    with get_session_factory().begin() as db:
+        db.add(Dish(id=second_id, restaurant_id=first["restaurant_id"], name="Jain Rice",
+                    veg_type="veg", jain_friendly=True, spice_level=1, price_paise=8000,
+                    prep_minutes=10, rating=4.5))
+    second = ask_group(owner, path, "Jain Rice")["messages"][-1]["options"][0]["dish"]
+    owner.put(path + "/choices", {"expected_version": owner.get(path)["version"], "items": [
+        {"dish_id": first["id"], "quantity": 1, "expected_unit_price_paise": 12500},
+        {"dish_id": second["id"], "quantity": 2, "expected_unit_price_paise": 8000},
+    ]})
+    choose_group(guest, path, second, quantity=1)
+    confirm_choices(owner, path)
+    confirm_choices(guest, path)
+    staged = owner.post(path + "/stage", stage_body(owner, path))
+    assert staged["cart"]["total_paise"] == 36500
+    assert len(staged["allocations"]) == 3
+    assert len(staged["cart"]["items"]) == 2
+    # A small catalogue price change could otherwise fit the group cart budget
+    # while violating a participant's exact confirmed share.
+    with get_session_factory().begin() as db:
+        db.get(Dish, second_id).price_paise = 8100
+    assert owner.post("/api/orders/preview", status=422)["detail"]["code"] == "STALE_GROUP_CHECKOUT"
+    with get_session_factory().begin() as db:
+        db.get(Dish, second_id).price_paise = 8000
+    preview = owner.post("/api/orders/preview")
+    assert owner.post("/api/orders/place", {"confirmation_id": preview["confirmation_id"]})["total_paise"] == 36500
+
+
+def test_shared_chat_high_value_success_after_separate_owner_approval(actors):
+    owner, guest, _ = actors
+    path = open_shared_chat(owner, guest, group_budget=3000, owner_budget=1500, guest_budget=1500)
+    dish = ask_group(owner, path)["messages"][-1]["options"][0]["dish"]
+    for customer in (owner, guest):
+        choose_group(customer, path, dish, quantity=10)
+        confirm_choices(customer, path)
+    owner.post(path + "/stage", stage_body(owner, path, approve=True))
+    preview = owner.post("/api/orders/preview")
+    body = {"confirmation_id": preview["confirmation_id"]}
+    owner.post("/api/orders/place", body, 422)
+    owner.post("/api/orders/approve-high-value", body)
+    assert owner.post("/api/orders/place", body)["total_paise"] == 250000
+    assert guest.get(path)["placed_at"] is not None

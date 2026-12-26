@@ -104,7 +104,7 @@ export function BillRows({ allocations, labels }: {
   return (
     <div className="group-bill-rows">
       {allocations.map(({ participant_id, dish, share_paise }) => (
-        <div className="group-bill-row" key={participant_id}>
+        <div className="group-bill-row" key={participant_id + ":" + dish.id}>
           <div className="group-bill-food">
             <span className="group-bill-person">{labels?.[participant_id] ?? participantLabel(participant_id)}</span>
             <strong>{dish.name} × {dish.quantity}</strong>

@@ -49,6 +49,9 @@ const roomSummarySchema = z.object({
   role,
   version,
   created_at: date,
+  workflow: z.enum(["preferences", "chat"]).default("preferences"),
+  chat_phase: z.enum(["LOBBY", "CHAT"]).nullable().default(null),
+  expected_members: z.number().int().min(2).max(20).nullable().default(null),
 });
 
 const memberViewSchema = z.object({
@@ -73,6 +76,7 @@ export const roomViewSchema = roomSummarySchema.extend({
   invite_expires_at: date.nullable(),
   members: z.array(memberViewSchema).min(1).max(20),
   staged_result: groupApplySchema.nullable(),
+  chat_started_at: date.nullable().default(null),
 }).superRefine((room, context) => {
   const owners = room.members.filter((member) => member.role === "owner");
   const selves = room.members.filter((member) => member.is_self);
@@ -121,7 +125,24 @@ export type InviteGrant = z.infer<typeof inviteGrantSchema>;
 const root = "/api/commerce/groups";
 const roomPath = (id: string) => `${root}/${uuid.parse(id)}`;
 
+export type ChatRoomSettings = RoomSettings & { budget: number; personal_budget: number; expected_members: number };
+
 export const collaborativeApi = {
+  createChat(settings: ChatRoomSettings) {
+    return apiRequest(root + "/chat", createResponseSchema, { method: "POST", body: settings });
+  },
+  chatSettings(id: string, settings: ChatRoomSettings) {
+    return apiRequest(roomPath(id) + "/lobby/settings", roomViewSchema, { method: "PUT", body: settings });
+  },
+  lobby(id: string, budget: number, ready: boolean) {
+    return apiRequest(roomPath(id) + "/lobby/me", roomViewSchema, { method: "PUT", body: { budget, ready } });
+  },
+  start(id: string) {
+    return apiRequest(roomPath(id) + "/start", roomViewSchema, { method: "POST" });
+  },
+  reopen(id: string) {
+    return apiRequest(roomPath(id) + "/reopen", roomViewSchema, { method: "POST" });
+  },
   list(signal?: AbortSignal) {
     return apiRequest(root, z.array(roomSummarySchema), { signal });
   },
@@ -227,6 +248,16 @@ export function memberLabel(member: RoomMember, index: number) {
 export function roomBillLabels(room: RoomView) {
   return Object.fromEntries(room.members.map((member, index) =>
     [member.participant_id, memberLabel(member, index)]));
+}
+
+/** Chat rooms remain distinct from personal Genie conversations and retain
+ * their authenticated room ID. Lobby-only and closed rooms never appear here. */
+export function isSharedChatRoom(room: RoomSummary) {
+  return room.workflow === "chat" && room.chat_phase === "CHAT" && room.status !== "CLOSED";
+}
+
+export function sharedChatRooms(rooms: RoomSummary[]) {
+  return rooms.filter(isSharedChatRoom);
 }
 
 export function allMembersReady(room: RoomView) {

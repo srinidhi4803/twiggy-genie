@@ -13,10 +13,14 @@ from backend.cart.service import (
     Restrictions,
     evaluate_state,
     lock_cart,
-    lock_profile,
     read_cart_state,
     read_restrictions,
     save_state,
+)
+from backend.collaborative_groups.checkout_guard import (
+    lock_checkout_profiles,
+    mark_placed,
+    validate_staged_checkout,
 )
 from backend.models import CheckoutConfirmation, Order, OrderEvent, OrderItem
 from backend.orders.schemas import (
@@ -45,7 +49,7 @@ def snapshot_hash(snapshot: dict) -> str:
 
 
 def locked_checkout_context(session: Session, user_id: UUID):
-    profile = lock_profile(session, user_id)
+    profile = lock_checkout_profiles(session, user_id)
     cart, _ = lock_cart(session, user_id)
 
     return profile, cart
@@ -69,6 +73,7 @@ def current_snapshot(session, profile, cart):
             "Cart is not eligible for checkout",
         )
 
+    group_room = validate_staged_checkout(session, profile, cart, result)
     snapshot = {
         "user_id": str(profile.user_id),
         "cart_id": str(cart.id),
@@ -91,6 +96,9 @@ def current_snapshot(session, profile, cart):
         "eta_minutes": result.eta_minutes,
         "items": [item.model_dump(mode="json") for item in result.items],
     }
+
+    if group_room is not None:
+        snapshot["group_room_id"] = str(group_room.id)
 
     return result, snapshot
 
@@ -354,6 +362,7 @@ def place_order(
     )
 
     confirmation.consumed_at = now
+    mark_placed(session, snapshot.get("group_room_id"), now)
 
     session.flush()
 

@@ -44,6 +44,7 @@ class GroupRoom(Base):
     status: Mapped[str] = mapped_column(String(16), default="OPEN", server_default=text("'OPEN'"))
     version: Mapped[int] = mapped_column(Integer, default=1, server_default=text("1"))
     settings: Mapped[dict] = mapped_column(JSON(none_as_null=True))
+    chat_state: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
     invite_digest: Mapped[str | None] = mapped_column(String(64), unique=True)
     invite_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     plan_digest: Mapped[str | None] = mapped_column(String(64))

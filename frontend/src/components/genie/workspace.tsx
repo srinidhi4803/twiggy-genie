@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  useCallback,
   useEffect,
   useRef,
   useState,
@@ -22,13 +23,18 @@ import {
 
 import { useGenie } from "@/lib/use-genie";
 import { groupSplitIsCurrent, type GroupApplyResult } from "@/lib/group-order";
-import { clearInviteFragment, readInviteFragment, subscribeInviteFragment } from "@/lib/collaborative-groups";
+import {
+  clearInviteFragment, readInviteFragment, subscribeInviteFragment,
+  collaborativeApi, isSharedChatRoom, sharedChatRooms,
+  type RoomSummary, type RoomView,
+} from "@/lib/collaborative-groups";
 
 import { ChatTurn } from "./chat-turn";
 import { CartPanel } from "./cart-panel";
 import { OrdersPanel } from "./orders-panel";
 import { GroupBillSummary, GroupOrderPanel } from "./group-order-panel";
 import { CollaborativeGroupPanel } from "./collaborative-group-panel";
+import { SharedGroupChat } from "./group-chat";
 
 const suggestions = [
   "Find something tasty within my budget",
@@ -52,6 +58,12 @@ export function GenieWorkspace({
   const [accountError, setAccountError] = useState("");
   const [signingOut, setSigningOut] = useState(false);
   const [groupMode, setGroupMode] = useState<"manual" | "collaborative" | null>(null);
+  const [groupRooms, setGroupRooms] = useState<RoomSummary[]>([]);
+  const [sharedRoom, setSharedRoom] = useState<RoomView | null>(null);
+  const [initialLobby, setInitialLobby] = useState<RoomView | null>(null);
+  const [groupError, setGroupError] = useState("");
+  const [groupListError, setGroupListError] = useState("");
+  const selectionEpoch = useRef(0);
   const incomingInvite = useSyncExternalStore(subscribeInviteFragment, readInviteFragment, () => null);
   const collaborativeOpen = groupMode === "collaborative" || (groupMode === null && incomingInvite !== null);
   const [groupLabels, setGroupLabels] = useState<Record<string, string>>({});
@@ -81,9 +93,150 @@ export function GenieWorkspace({
     });
   }, [genie.turns, genie.events]);
 
+  // Shared chat IDs are group-room IDs, not personal Genie conversation IDs.
+  // Poll membership only; the selected shared conversation polls its own messages.
+  useEffect(() => {
+    const controller = new AbortController();
+    let polling = false;
+    function poll() {
+      if (polling) return;
+      polling = true;
+      const started = selectionEpoch.current;
+      void collaborativeApi.list(controller.signal).then(rooms => {
+        if (!controller.signal.aborted && started === selectionEpoch.current) { setGroupRooms(rooms); setGroupListError(""); }
+      }).catch(() => {
+        if (!controller.signal.aborted) setGroupListError("Group chats could not be refreshed.");
+      }).finally(() => { polling = false; });
+    }
+    poll();
+    const timer = window.setInterval(poll, 4000);
+    return () => { controller.abort(); window.clearInterval(timer); };
+  }, []);
+
+  const openSharedChat = useCallback((room: RoomView) => {
+    if (!isSharedChatRoom(room)) return;
+    selectionEpoch.current++;
+    setGroupError("");
+    setSharedRoom(room);
+    setGroupRooms(previous => [room, ...previous.filter(item => item.id !== room.id)]);
+    setInitialLobby(null);
+    clearInviteFragment();
+    setGroupMode(null);
+    setMobilePanel("chat");
+  }, []);
+
+  const activeSharedId = sharedRoom?.id;
+  useEffect(() => {
+    if (!activeSharedId) return;
+    const id = activeSharedId;
+    const controller = new AbortController();
+    let polling = false;
+    function poll() {
+      if (polling) return;
+      polling = true;
+      const started = selectionEpoch.current;
+      void collaborativeApi.get(id, controller.signal).then(room => {
+        if (controller.signal.aborted || started !== selectionEpoch.current) return;
+        if (isSharedChatRoom(room)) {
+          setSharedRoom(previous => previous?.id === room.id ? room : previous);
+        } else {
+          selectionEpoch.current++;
+          setSharedRoom(null);
+          setGroupRooms(previous => previous.map(item => item.id === room.id ? room : item));
+          if (room.status === "OPEN" && room.chat_phase === "LOBBY") {
+            setInitialLobby(room); setGroupMode("collaborative");
+          } else {
+            setGroupError("This shared conversation is no longer active.");
+          }
+        }
+      }).catch(reason => {
+        if (controller.signal.aborted || started !== selectionEpoch.current) return;
+        if (reason instanceof ApiError && reason.status === 404) {
+          selectionEpoch.current++;
+          setSharedRoom(null);
+          setGroupRooms(previous => previous.filter(item => item.id !== activeSharedId));
+          setGroupError("You no longer have access to this group.");
+        }
+      }).finally(() => { polling = false; });
+    }
+    poll();
+    const timer = window.setInterval(poll, 4000);
+    return () => { controller.abort(); window.clearInterval(timer); };
+  }, [activeSharedId]);
+
+  function leaveSharedView() {
+    selectionEpoch.current++;
+    setSharedRoom(null);
+    setGroupError("");
+  }
+
+  async function selectSharedChat(id: string) {
+    const request = ++selectionEpoch.current;
+    setGroupError("");
+    try {
+      const room = await collaborativeApi.get(id);
+      if (request !== selectionEpoch.current) return;
+      if (isSharedChatRoom(room)) openSharedChat(room);
+      else if (room.status === "OPEN" && room.chat_phase === "LOBBY") {
+        setSharedRoom(null); setInitialLobby(room); setGroupMode("collaborative");
+        setGroupRooms(previous => previous.map(item => item.id === room.id ? room : item));
+      } else setGroupError("This group chat is no longer active.");
+    } catch (reason) {
+      if (request === selectionEpoch.current) setGroupError(readableError(reason));
+    }
+  }
+
+  async function reopenSharedLobby() {
+    if (disabled || !sharedRoom || sharedRoom.role !== "owner") return;
+    if (!window.confirm("Discard this chat and all choices, and return to the lobby?")) return;
+    const request = ++selectionEpoch.current;
+    try {
+      const room = await collaborativeApi.reopen(sharedRoom.id);
+      if (request !== selectionEpoch.current) return;
+      setSharedRoom(null);
+      setGroupRooms(previous => previous.map(item => item.id === room.id ? room : item));
+      setInitialLobby(room);
+      setGroupMode("collaborative");
+    } catch (reason) {
+      if (request === selectionEpoch.current) setGroupError(readableError(reason));
+    }
+  }
+
+  async function exitSharedGroup() {
+    if (disabled || !sharedRoom) return;
+    const room = sharedRoom;
+    const owner = room.role === "owner";
+    if (!window.confirm(owner ? "Close this group? This does not clear the cart or cancel an order." : "Leave this group? Your active group's chat will return to the lobby.")) return;
+    const request = ++selectionEpoch.current;
+    try {
+      if (owner) await collaborativeApi.close(room.id);
+      else await collaborativeApi.leave(room.id);
+      if (request !== selectionEpoch.current) return;
+      leaveSharedView();
+      setGroupRooms(previous => previous.filter(item => item.id !== room.id));
+      setMobilePanel("history");
+    } catch (reason) {
+      if (request === selectionEpoch.current) setGroupError(readableError(reason));
+    }
+  }
+
+  function groupApplied(result: GroupApplyResult, labels: Record<string, string>) {
+    leaveSharedView();
+    setGroupSplit(result);
+    setGroupLabels(labels);
+    clearInviteFragment();
+    setInitialLobby(null);
+    setGroupMode(null);
+    setMobilePanel("cart");
+    void genie.reload();
+  }
+
+  const sharedChats = sharedChatRooms(groupRooms);
+
   function send(message: string) {
     if (disabled || !message.trim()) return;
 
+    leaveSharedView();
     setMobilePanel("chat");
 
     void genie.submit({
@@ -144,7 +297,7 @@ export function GenieWorkspace({
 
         <div className="header-location">
           <span>Delivering to</span>
-          <strong>{user.profile.city}</strong>
+          <strong>{sharedRoom?.delivery_city ?? user.profile.city}</strong>
         </div>
 
         <div className="header-actions">
@@ -174,20 +327,20 @@ export function GenieWorkspace({
           aria-pressed={mobilePanel === "chat"}
           onClick={() => setMobilePanel("chat")}
         >
-          Genie
+          {sharedRoom ? "Group chat" : "Genie"}
         </button>
         <button
           aria-pressed={mobilePanel === "cart"}
           onClick={() => setMobilePanel("cart")}
         >
-          Cart ({genie.cart?.items.length ?? 0})
+          {sharedRoom ? "Group bill" : `Cart (${genie.cart?.items.length ?? 0})`}
         </button>
       </nav>
 
 
-      {(genie.error || accountError) && (
+      {(genie.error || accountError || groupError) && (
         <div className="workspace-error" role="alert">
-          {genie.error || accountError}
+          {genie.error || accountError || groupError}
         </div>
       )}
 
@@ -233,6 +386,7 @@ export function GenieWorkspace({
             className="new-chat"
             disabled={disabled}
             onClick={() => {
+              leaveSharedView();
               void genie.newConversation();
               setMobilePanel("chat");
             }}
@@ -240,6 +394,18 @@ export function GenieWorkspace({
             + New conversation
           </button>
 
+          <h2>Group chats</h2>
+          <div className="history-list shared-history-list">
+            {sharedChats.map(room => <button type="button" key={room.id}
+              className={sharedRoom?.id === room.id ? "history-active" : ""}
+              aria-current={sharedRoom?.id === room.id ? "page" : undefined}
+              onClick={() => void selectSharedChat(room.id)} disabled={disabled}>
+              <span className="shared-history-name">{room.title}</span>
+              <small>{room.role === "owner" ? "Organizer" : "Participant"} · {room.status === "STAGED" ? "Order staged" : "Shared"}</small>
+            </button>)}
+            {sharedChats.length === 0 && <p className="muted shared-history-empty">No started group chats.</p>}
+            {groupListError && <p role="status" className="muted shared-history-empty">{groupListError}</p>}
+          </div>
           <h2>Recent conversations</h2>
 
           <div className="history-list">
@@ -247,12 +413,13 @@ export function GenieWorkspace({
               <button
                 key={conversation.id}
                 className={
-                  genie.activeId === conversation.id
+                  !sharedRoom && genie.activeId === conversation.id
                     ? "history-active"
                     : ""
                 }
                 disabled={disabled}
                 onClick={() => {
+                  leaveSharedView();
                   void genie.selectConversation(conversation.id);
                   setMobilePanel("chat");
                 }}
@@ -281,6 +448,15 @@ export function GenieWorkspace({
           </div>
         </aside>
 
+        {sharedRoom ? (
+          <SharedGroupChat key={sharedRoom.id + sharedRoom.chat_started_at}
+            room={sharedRoom} cart={genie.cart} disabled={disabled}
+            onApplied={groupApplied} onRefresh={genie.reload}
+            onReopen={() => void reopenSharedLobby()}
+            onManage={() => { setInitialLobby(null); setGroupMode("collaborative"); }}
+            onShowBill={() => setMobilePanel("cart")}
+            onExitGroup={() => void exitSharedGroup()}/>
+        ) : <>
         <section className="conversation-panel">
           <div className="conversation-header">
             <div>
@@ -290,7 +466,7 @@ export function GenieWorkspace({
             <div className="conversation-actions">
               <button className="group-launch" type="button"
                 disabled={disabled || !genie.cart}
-                onClick={() => setGroupMode("collaborative")}>
+                onClick={() => { setInitialLobby(null); setGroupMode("collaborative"); }}>
                 Group order
               </button>
               <button className="text-button"
@@ -444,6 +620,7 @@ export function GenieWorkspace({
             onRefresh={() => void genie.reload()}
           />
         </aside>
+        </>}
       </div>
       {collaborativeOpen && (
         <CollaborativeGroupPanel
@@ -451,31 +628,29 @@ export function GenieWorkspace({
           cart={genie.cart}
           disabled={disabled}
           incomingInvite={incomingInvite}
+          initialRoom={initialLobby}
+          onOpenChat={openSharedChat}
           onInviteHandled={() => {
             setGroupMode("collaborative");
             clearInviteFragment();
           }}
           onClose={() => {
             clearInviteFragment();
+            setInitialLobby(null);
             setGroupMode(null);
           }}
           onManual={() => {
             clearInviteFragment();
+            setInitialLobby(null);
             setGroupMode("manual");
           }}
           onPreferences={() => {
             clearInviteFragment();
+            setInitialLobby(null);
             setGroupMode(null);
             onProfile();
           }}
-          onApplied={(result, labels) => {
-            setGroupSplit(result);
-            setGroupLabels(labels);
-            clearInviteFragment();
-            setGroupMode(null);
-            setMobilePanel("cart");
-            void genie.reload();
-          }}
+          onApplied={groupApplied}
           onRefresh={genie.reload}
         />
       )}
@@ -489,13 +664,7 @@ export function GenieWorkspace({
             setGroupMode(null);
             onProfile();
           }}
-          onApplied={(result) => {
-            setGroupSplit(result);
-            setGroupLabels({});
-            setGroupMode(null);
-            setMobilePanel("cart");
-            void genie.reload();
-          }}
+          onApplied={(result) => groupApplied(result, {})}
           onRefresh={genie.reload}
         />
       )}

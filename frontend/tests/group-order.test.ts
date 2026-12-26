@@ -115,3 +115,24 @@ test("bill split is visible only for the exact staged cart version", () => {
   assert.equal(groupSplitIsCurrent(current, { ...current.cart, total_paise: 1 }), false);
   assert.equal(groupSplitIsCurrent(current, { ...current.cart, cart_id: null }), false);
 });
+
+test("staged shared chat supports multiple distinct dishes per participant", () => {
+  const base = staged();
+  const second = { ...dish, id: "D0002", name: "Rice", price_paise: 2000,
+    price_rupees: 20, line_total_paise: 2000 };
+  const result = {
+    ...base, split_mode: "by_item",
+    allocations: [
+      ...allocations("by_item"),
+      { participant_id: "P1", dish: second, share_paise: 2000 },
+    ],
+    cart: {
+      ...base.cart, total_paise: 39503, total_rupees: 395.03,
+      items: [...base.cart.items, { ...base.cart.items[0], dish_id: second.id,
+        name: second.name, quantity: 1, unit_price_paise: 2000, line_total_paise: 2000 }],
+    },
+  };
+  assert.equal(groupApplySchema.safeParse(result).success, true);
+  const duplicate = { ...result, allocations: [...result.allocations, result.allocations[2]] };
+  assert.equal(groupApplySchema.safeParse(duplicate).success, false);
+});

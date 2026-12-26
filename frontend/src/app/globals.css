@@ -2,13 +2,28 @@
 
 :root {
   color-scheme: light;
-  --background: #f7f6f0;
-  --foreground: #202b24;
+  --background: #ffffff;
+  --foreground: #202821;
   --surface: #ffffff;
-  --brand: #245c46;
-  --brand-dark: #194634;
-  --muted: #68756c;
-  --line: #dfe5dd;
+  --surface-raised: #f4f7f5;
+  --input: #f8faf8;
+  --brand: #347454;
+  --brand-dark: #285c41;
+  --on-brand: #ffffff;
+  --brand-soft: #e6f2ea;
+  --accent: #b23c70;
+  --accent-soft: #fce9f2;
+  --accent-border: #d99cb8;
+  --muted: #646e68;
+  --line: #e0e5e1;
+  --success: #2f704a;
+  --success-bg: #e7f3e9;
+  --danger: #a82c43;
+  --danger-bg: #fce9ee;
+  --warning: #785318;
+  --warning-bg: #fff3d7;
+  --shadow: #17241a14;
+  --overlay: #1b252080;
 }
 
 * {
@@ -40,7 +55,7 @@ button:focus-visible,
 input:focus-visible,
 select:focus-visible,
 textarea:focus-visible {
-  outline: 3px solid #84b9a0;
+  outline: 3px solid var(--accent);
   outline-offset: 2px;
 }
 
@@ -75,7 +90,7 @@ textarea:focus-visible {
   height: 42px;
   border-radius: 15px;
   background: var(--brand);
-  color: white;
+  color: var(--on-brand);
   font-size: 24px;
 }
 
@@ -84,7 +99,7 @@ textarea:focus-visible {
   border: 1px solid var(--line);
   border-radius: 24px;
   padding: 30px;
-  box-shadow: 0 12px 40px #263f2910;
+  box-shadow: 0 12px 40px var(--shadow);
 }
 
 .account-heading {
@@ -126,9 +141,10 @@ textarea:focus-visible {
 }
 
 .field > input,
-.field > select {
+.field > select,
+.field > textarea {
   border: 1px solid var(--line);
-  background: #fcfdfb;
+  background: var(--input);
   border-radius: 11px;
   padding: 12px 14px;
   width: 100%;
@@ -155,7 +171,7 @@ textarea:focus-visible {
 
 .choice.selected {
   border-color: var(--brand);
-  background: #e7f2ec;
+  background: var(--brand-soft);
   color: var(--brand);
 }
 
@@ -176,7 +192,7 @@ textarea:focus-visible {
 }
 
 .primary-button {
-  color: white;
+  color: var(--on-brand);
   background: var(--brand);
   border: 1px solid var(--brand);
 }
@@ -187,12 +203,13 @@ textarea:focus-visible {
 
 .secondary-button {
   margin-top: 12px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--accent-border);
+  color: var(--accent);
   background: transparent;
 }
 
 .secondary-button:hover:not(:disabled) {
-  background: #f3f6f2;
+  background: var(--accent-soft);
 }
 
 .account-switch {
@@ -220,13 +237,13 @@ textarea:focus-visible {
 }
 
 .form-error {
-  background: #fdf0ed;
-  color: #9e3123;
+  background: var(--danger-bg);
+  color: var(--danger);
 }
 
 .form-success {
-  background: #e6f2eb;
-  color: var(--brand-dark);
+  background: var(--success-bg);
+  color: var(--success);
 }
 
 .simulation-note {
@@ -247,9 +264,9 @@ textarea:focus-visible {
 
 .notification {
   padding: 12px;
-  background: #fdf0ed;
+  background: var(--danger-bg);
   text-align: center;
-  color: #9e3123;
+  color: var(--danger);
 }
 
 @media (max-width: 480px) {
@@ -310,7 +327,7 @@ textarea:focus-visible {
 
 .header-actions button,
 .text-button {
-  color: var(--brand);
+  color: var(--accent);
   font-size: 13px;
   font-weight: 650;
 }
@@ -348,7 +365,7 @@ textarea:focus-visible {
   width: 100%;
   border: 1px solid var(--brand);
   background: var(--brand);
-  color: white;
+  color: var(--on-brand);
   padding: 12px 10px;
   border-radius: 10px;
   font-weight: 650;
@@ -381,8 +398,11 @@ textarea:focus-visible {
 
 .history-list button:hover,
 .history-list .history-active {
-  background: #e5eee7;
-  color: var(--brand);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.history-list .history-active {
+  box-shadow: inset 3px 0 0 var(--accent);
 }
 
 .profile-summary {
@@ -403,7 +423,7 @@ textarea:focus-visible {
   min-width: 0;
   min-height: 0;
   flex-direction: column;
-  background: var(--surface);
+  background: var(--background);
 }
 
 .conversation-header {
@@ -441,7 +461,7 @@ textarea:focus-visible {
   place-items: center;
   width: 54px;
   height: 54px;
-  background: #e4f1e7;
+  background: var(--brand-soft);
   color: var(--brand);
   font-size: 28px;
   font-weight: 750;
@@ -474,7 +494,7 @@ textarea:focus-visible {
   gap: 10px;
   text-align: left;
   padding: 15px;
-  background: #fafbf7;
+  background: var(--surface-raised);
   border: 1px solid var(--line);
   border-radius: 12px;
   font-size: 13px;
@@ -482,7 +502,7 @@ textarea:focus-visible {
 
 .suggestions button:hover {
   border-color: var(--brand);
-  background: #f0f6f1;
+  background: var(--brand-soft);
 }
 
 .suggestions span {
@@ -500,7 +520,7 @@ textarea:focus-visible {
 .user-message {
   align-self: flex-end;
   max-width: 85%;
-  background: #e5f1e9;
+  background: var(--accent-soft);
   padding: 12px 16px;
   border-radius: 17px 17px 5px 17px;
   line-height: 1.6;
@@ -526,7 +546,7 @@ textarea:focus-visible {
   display: grid;
   place-items: center;
   background: var(--brand);
-  color: white;
+  color: var(--on-brand);
   border-radius: 9px;
   width: 29px;
   height: 29px;
@@ -535,7 +555,7 @@ textarea:focus-visible {
 .tool-trace {
   border-radius: 12px;
   border: 1px solid var(--line);
-  background: #f9fbf8;
+  background: var(--surface-raised);
   padding: 8px 12px;
 }
 
@@ -558,15 +578,15 @@ textarea:focus-visible {
   display: grid;
   place-items: center;
   border-radius: 50%;
-  background: #e0eee4;
+  background: var(--success-bg);
   color: var(--brand);
   font-weight: 700;
 }
 
 .tool-status.failed,
 .tool-status.uncertain {
-  color: #a23929;
-  background: #fce6df;
+  color: var(--danger);
+  background: var(--danger-bg);
 }
 
 .markdown-message {
@@ -685,7 +705,8 @@ textarea:focus-visible {
   border: 1px solid var(--line);
   border-radius: 16px;
   padding: 12px;
-  box-shadow: 0 3px 14px #263f2909;
+  background: var(--input);
+  box-shadow: 0 3px 14px var(--shadow);
 }
 
 .composer:focus-within {
@@ -703,10 +724,15 @@ textarea:focus-visible {
   padding: 5px;
 }
 
+.new-chat:hover:not(:disabled),
+.composer button:hover:not(:disabled) {
+  background: var(--brand-dark);
+}
+
 .composer button {
   padding: 10px 18px;
   border-radius: 10px;
-  color: white;
+  color: var(--on-brand);
   background: var(--brand);
   font-size: 13px;
   font-weight: 650;
@@ -721,7 +747,7 @@ textarea:focus-visible {
 }
 
 .side-card {
-  background: white;
+  background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 15px;
   padding: 16px;
@@ -796,7 +822,7 @@ textarea:focus-visible {
 }
 
 .quantity-control button:hover {
-  background: #e5eee7;
+  background: var(--accent-soft);
 }
 
 .cart-totals {
@@ -822,7 +848,7 @@ textarea:focus-visible {
   margin-top: 18px;
   border-radius: 12px;
   padding: 14px;
-  background: #edf5ee;
+  background: var(--surface-raised);
   display: grid;
   gap: 11px;
   font-size: 13px;
@@ -875,7 +901,7 @@ textarea:focus-visible {
   display: grid;
   gap: 4px;
   padding-left: 14px;
-  border-left: 3px solid #8cb89e;
+  border-left: 3px solid var(--brand);
   text-transform: capitalize;
 }
 
@@ -892,13 +918,13 @@ textarea:focus-visible {
 }
 
 .workspace-error {
-  background: #fdf0ed;
-  color: #9e3123;
+  background: var(--danger-bg);
+  color: var(--danger);
 }
 
 .workspace-warning {
-  background: #fff4d8;
-  color: #765613;
+  background: var(--warning-bg);
+  color: var(--warning);
 }
 
 .workspace-warning button {
@@ -948,7 +974,7 @@ textarea:focus-visible {
   .mobile-navigation {
     display: flex;
     justify-content: space-around;
-    background: white;
+    background: var(--surface);
     border-bottom: 1px solid var(--line);
   }
 
@@ -1001,18 +1027,18 @@ textarea:focus-visible {
 }
 
 .group-launch, .group-close {
-  border: 1px solid var(--line);
+  border: 1px solid var(--accent-border);
   border-radius: 10px;
   padding: 9px 13px;
-  color: var(--brand);
-  background: #f3f7f3;
+  color: var(--accent);
+  background: var(--accent-soft);
   font-size: 13px;
   font-weight: 700;
 }
 
 .group-launch:hover:not(:disabled), .group-close:hover:not(:disabled) {
-  background: #e7f2ec;
-  border-color: var(--brand);
+  background: var(--surface-raised);
+  border-color: var(--accent);
 }
 
 .profile-personalized {
@@ -1034,7 +1060,7 @@ textarea:focus-visible {
   background: var(--surface);
   color: var(--foreground);
   overflow: hidden;
-  box-shadow: 0 20px 80px #182b2440;
+  box-shadow: 0 20px 80px var(--shadow);
 }
 
 .group-order-dialog[open] {
@@ -1043,7 +1069,7 @@ textarea:focus-visible {
 }
 
 .group-order-dialog::backdrop {
-  background: #16282099;
+  background: var(--overlay);
   backdrop-filter: blur(2px);
 }
 
@@ -1081,7 +1107,7 @@ textarea:focus-visible {
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 12px;
   padding: 14px;
-  background: #f1f5ef;
+  background: var(--surface-raised);
   border: 1px solid var(--line);
   border-radius: 12px;
 }
@@ -1144,7 +1170,7 @@ textarea:focus-visible {
 }
 
 .group-person {
-  background: #fcfdfb;
+  background: var(--input);
   border: 1px solid var(--line);
   border-radius: 13px;
   padding: 16px;
@@ -1228,7 +1254,7 @@ textarea:focus-visible {
 }
 
 .group-chip {
-  background: #e7f2ec;
+  background: var(--brand-soft);
   color: var(--brand);
   padding: 4px 8px;
   border-radius: 6px;
@@ -1237,8 +1263,8 @@ textarea:focus-visible {
 }
 
 .group-approval {
-  background: #fff5dc;
-  color: #7a5213;
+  background: var(--warning-bg);
+  color: var(--warning);
   border-radius: 9px;
   padding: 10px 12px;
   margin: 10px 0;
@@ -1349,12 +1375,12 @@ textarea:focus-visible {
   border: 1px solid var(--line);
   padding: 13px;
   border-radius: 12px;
-  background: #fcfdfb;
+  background: var(--input);
 }
 
 .collab-room-link:hover:not(:disabled) {
   border-color: var(--brand);
-  background: #f1f5ef;
+  background: var(--surface-raised);
 }
 
 .collab-room-link > span:first-child {
@@ -1385,7 +1411,7 @@ textarea:focus-visible {
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: start;
   gap: 10px;
-  background: #f0f5ef;
+  background: var(--surface-raised);
   border: 1px solid var(--line);
   border-radius: 14px;
   padding: 16px;
@@ -1433,7 +1459,7 @@ textarea:focus-visible {
   flex: 0 0 36px;
   height: 36px;
   border-radius: 50%;
-  background: #e7f2ec;
+  background: var(--brand-soft);
   color: var(--brand);
   display: grid;
   place-items: center;
@@ -1462,13 +1488,13 @@ textarea:focus-visible {
   border-radius: 7px;
   padding: 5px 8px;
   color: var(--muted);
-  background: #edf0ec;
+  background: var(--surface-raised);
   white-space: nowrap;
 }
 
 .collab-status.collab-ready {
   color: var(--brand);
-  background: #dcefe2;
+  background: var(--success-bg);
 }
 
 .collab-actions {
@@ -1491,14 +1517,14 @@ textarea:focus-visible {
 }
 
 .collab-danger {
-  color: #9b402f;
+  color: var(--danger);
 }
 
 .collab-incoming {
   border-radius: 12px;
   padding: 16px;
-  background: #e9f4ec;
-  border: 1px solid #c9e1cf;
+  background: var(--brand-soft);
+  border: 1px solid var(--brand);
   margin-bottom: 14px;
 }
 
@@ -1543,3 +1569,71 @@ textarea:focus-visible {
 .collab-plan-review {
   scroll-margin: 12px;
 }
+
+.group-chat-messages {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 380px;
+  overflow-y: auto;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.group-chat-message {
+  border-radius: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.group-chat-message p { white-space: pre-wrap; margin: 4px 0; }
+.group-chat-genie { border-left: 3px solid var(--accent); }
+.group-chat-option, .group-chat-person {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+}
+.group-chat-option > div, .group-chat-person > strong { flex: 1 1 170px; }
+.group-chat-option small, .group-chat-person small { display: block; font-size: 12px; }
+.group-chat-person > small { flex: 1 1 160px; }
+
+/* Started group conversations use the same three-panel workspace as personal
+   chats. Chat state and the individual/group bill stay visually separate. */
+.shared-history-list { flex: 0 0 auto; max-height: 28vh; overflow-y: auto; }
+.shared-history-list button { display: flex; flex-direction: column; gap: 4px; }
+.shared-history-name { overflow: hidden; text-overflow: ellipsis; max-width: 100%; font-weight: 650; }
+.shared-history-list small { color: var(--muted); font-size: 11px; }
+.shared-history-empty { font-size: 12px; padding: 4px 10px; }
+.shared-conversation-panel .conversation-header h1 { overflow-wrap: anywhere; }
+.shared-chat-messages { display: flex; flex-direction: column; gap: 14px; }
+.shared-chat-messages .group-chat-message { width: min(100%, 540px); }
+.shared-chat-messages .shared-message-own { align-self: flex-end; background: var(--accent-soft); }
+.shared-chat-messages .group-chat-genie { align-self: flex-start; background: var(--surface); border-left-color: var(--accent); }
+.shared-chat-messages .shared-message-own { border-color: var(--accent-border); }
+.shared-chat-messages .group-chat-genie > strong { color: var(--accent); }
+.shared-chat-messages .group-chat-message p { margin: 7px 0; line-height: 1.6; }
+.shared-chat-messages .welcome { flex-shrink: 0; }
+.shared-composer-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 9px; }
+.shared-composer-actions label { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+.shared-composer-actions input { width: 64px; border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; }
+.shared-group-commerce .collab-section { margin-top: 14px; }
+.shared-group-commerce .group-chat-person { align-items: flex-start; gap: 4px; }
+.shared-group-commerce .group-chat-person > strong, .shared-group-commerce .group-chat-person > small { flex: 1 0 100%; overflow-wrap: anywhere; }
+.shared-group-commerce .group-chat-person > span { font-weight: 650; }
+.shared-group-commerce .group-bill-total { flex-wrap: wrap; }
+.shared-show-bill, .shared-mobile-feedback { display: none; }
+@media (max-width: 850px) {
+  .shared-show-bill, .shared-mobile-feedback { display: block; }
+}
+
+/* Keep native fields and markdown links legible in the dark theme. */
+::placeholder { color: var(--muted); opacity: 0.8; }
+input[type="checkbox"], input[type="radio"] { accent-color: var(--brand); }
+.markdown-message a { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
+.group-bill-total > strong:last-child, .cart-total > strong:last-child { color: var(--brand); }
+.shared-group-commerce .collab-section { background: var(--surface); }
+.group-chat-option .secondary-button { border-color: var(--accent-border); }
+.mobile-navigation button[aria-pressed="true"] { color: var(--accent); border-bottom-color: var(--accent); }

@@ -118,9 +118,29 @@ export const groupPlanSchema = z.discriminatedUnion("status", [
   }
 });
 
+// Chat participants may select multiple dishes. Legacy plans still require exactly one
+// allocation per participant and retain their original validation.
+function validStagedBill(rows: Allocation[], total: number, mode: SplitMode) {
+  const shares = new Map<string, number>();
+  const keys = new Set<string>();
+  for (const row of rows) {
+    const key = row.participant_id.toLowerCase();
+    const line = key + ":" + row.dish.id;
+    if (keys.has(line) || row.dish.quantity <= 0 || row.dish.line_total_paise !== row.dish.price_paise * row.dish.quantity ||
+        (mode === "by_item" && row.share_paise !== row.dish.line_total_paise)) return false;
+    keys.add(line);
+    shares.set(key, (shares.get(key) ?? 0) + row.share_paise);
+  }
+  if (shares.size < 2 || shares.size > 20 ||
+      rows.reduce((sum, row) => sum + row.dish.line_total_paise, 0) !== total ||
+      [...shares.values()].reduce((sum, share) => sum + share, 0) !== total) return false;
+  return mode === "by_item" || [...shares.values()].every((share, index) =>
+    share === Math.floor(total / shares.size) + Number(index < total % shares.size));
+}
+
 export const groupApplySchema = z.object({
   cart: cartSchema,
-  allocations: z.array(allocationSchema).min(2).max(20),
+  allocations: z.array(allocationSchema).min(2).max(100),
   split_mode: splitModeSchema,
   message: z.string(),
 }).superRefine((result, context) => {
@@ -128,10 +148,13 @@ export const groupApplySchema = z.object({
   const prices = new Map<string, number>();
   for (const row of result.allocations) {
     quantities.set(row.dish.id, (quantities.get(row.dish.id) ?? 0) + row.dish.quantity);
+    if (prices.has(row.dish.id) && prices.get(row.dish.id) !== row.dish.price_paise) {
+      context.addIssue({ code: "custom", message: "Repeated dish prices do not match." });
+    }
     prices.set(row.dish.id, row.dish.price_paise);
   }
   if (
-    !validBill(result.allocations, result.cart.total_paise, result.split_mode) ||
+    !validStagedBill(result.allocations, result.cart.total_paise, result.split_mode) ||
     !result.cart.checkout_eligible ||
     result.cart.items.length !== quantities.size ||
     result.cart.restaurant === null ||

@@ -10,6 +10,8 @@ import {
   parseInviteInput,
   roomBillLabels,
   roomSettingsSchema,
+  isSharedChatRoom,
+  sharedChatRooms,
   roomViewSchema,
 } from "../src/lib/collaborative-groups";
 import { groupPlanSchema } from "../src/lib/group-order";
@@ -120,4 +122,18 @@ test("a group plan is current only for the ready room revision and exact empty c
   assert.equal(collaborativePlanIsCurrent({ ...room, members: room.members.map((m) => ({ ...m, ready: false })) }, plan, 3, cart), false);
   assert.equal(collaborativePlanIsCurrent(room, plan, 3, { ...cart, version: 1 }), false);
   assert.equal(collaborativePlanIsCurrent(room, plan, 3, null), false);
+});
+
+
+test("sidebar lists only started authenticated shared rooms, not lobbies, closed rooms or legacy rooms", () => {
+  const base = roomViewSchema.parse(ownerRoom());
+  const lobby = { ...base, workflow: "chat" as const, chat_phase: "LOBBY" as const, expected_members: 3 };
+  const live = { ...lobby, id: "550e8400-e29b-41d4-a716-446655440003", chat_phase: "CHAT" as const };
+  const staged = { ...live, id: "550e8400-e29b-41d4-a716-446655440004", status: "STAGED" as const };
+  const closed = { ...live, id: "550e8400-e29b-41d4-a716-446655440005", status: "CLOSED" as const };
+  assert.equal(isSharedChatRoom(base), false);
+  assert.equal(isSharedChatRoom(lobby), false);
+  assert.equal(isSharedChatRoom(live), true);
+  assert.deepEqual(sharedChatRooms([base, lobby, live, staged, closed]).map(room => room.id), [live.id, staged.id]);
+  assert.equal(isSharedChatRoom({ ...live, role: "member" }), true);
 });
