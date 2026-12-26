@@ -13,6 +13,9 @@ PYTHON=".venv/bin/python"
 
 export MCP_ALLOWED_HOSTS="$("$PYTHON" -c 'import json, os; h = os.environ["RENDER_EXTERNAL_HOSTNAME"]; print(json.dumps(["127.0.0.1", "127.0.0.1:*", "localhost", "localhost:*", h, h + ":*"]))')"
 
+echo "Applying database migrations"
+"$PYTHON" -m alembic upgrade head
+
 worker_pid=""
 api_pid=""
 
