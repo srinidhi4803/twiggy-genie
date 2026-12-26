@@ -21,6 +21,7 @@ from backend.genie.intent_authority import (
 )
 from backend.genie.intent_resolver import normalize_message
 from backend.genie.intents import IntentPlan
+from backend.genie.price_constraints import price_comparisons
 
 FOOD_GOALS = {
     "discover_food",
@@ -126,6 +127,13 @@ def normalize_query(food, *, allergen_codes=()):
     # language rather than a literal dish name. Remove recognized
     # modifiers only when deciding whether a specific dish exists.
     residual = normalize_message(food.query)
+    try:
+        price_bounds, residual = price_comparisons(residual)
+    except ValueError:
+        price_bounds = {}
+    cleaned_price_query = re.sub(r"\b(?:for|costing|priced at)\s*$", "", residual).strip()
+    if price_bounds:
+        residual = cleaned_price_query
 
     vocabulary = allergen_vocabulary(allergen_codes)
 
@@ -159,10 +167,13 @@ def normalize_query(food, *, allergen_codes=()):
         | {"option", "options", "recommendation", "recommendations"}
     )
 
+    if price_bounds:
+        ignored |= {"for", "find", "show", "me", "please", "costing", "priced", "at"}
+
     if not query_words.difference(ignored):
         return None
 
-    return food.query
+    return cleaned_price_query if price_bounds else food.query
 
 
 def compile_customer_intent(
@@ -174,6 +185,10 @@ def compile_customer_intent(
 ):
     value = normalize_message(message)
     goals = intent.goals
+    try:
+        price_bounds, quantity_text = price_comparisons(value)
+    except ValueError:
+        return reject("Please specify a valid monetary price or range.")
 
     commands = set(COMMANDS.findall(value))
 
@@ -292,10 +307,10 @@ def compile_customer_intent(
     if query and meal_type in {"breakfast", "lunch", "dinner"}:
         meal_type = None
 
-    portions = [numeric_value(match.group(1)) for match in QUANTITY_PATTERN.finditer(value)]
+    portions = [numeric_value(match.group(1)) for match in QUANTITY_PATTERN.finditer(quantity_text)]
 
     if not portions:
-        serving = SERVINGS_PATTERN.search(value)
+        serving = SERVINGS_PATTERN.search(quantity_text)
 
         if serving is not None:
             portions.append(numeric_value(serving.group(1)))
@@ -389,6 +404,7 @@ def compile_customer_intent(
         or DIET_PATTERN.search(value)
         or constraints.get("spice_min") is not None
         or constraints.get("spice_max") is not None
+        or any(field.startswith("min_") for field in price_bounds)
         or DELEGATION.search(value)
         or re.match(r"^(?:please\s+)?(?:choose|pick|select)\b", value)
     )
@@ -460,4 +476,53 @@ def compile_customer_intent(
         },
         order_intent=order_intent,
         automatic=automatic,
+    )
+
+
+
+def generic_price_discovery(message, profile, current_constraints, supported_allergens):
+    """Fast path for an unambiguous, read-only price-constrained browse request.
+
+    Deliberately excludes mutations, named foods and additional qualifiers;
+    complex requests still use the semantic compiler and trusted filters.
+    """
+    value = normalize_message(message)
+    try:
+        bounds, residual = price_comparisons(value)
+    except ValueError:
+        return None
+
+    # Existing upper-budget-only requests keep their original discovery policy.
+    if not any(field.startswith("min_") for field in bounds):
+        return None
+
+    serving = SERVINGS_PATTERN.search(residual)
+    quantity = numeric_value(serving.group(1)) if serving else 1
+    if serving:
+        residual = residual[:serving.start()] + residual[serving.end():]
+
+    residual = " ".join(residual.split()).strip(" ,")
+    if not re.fullmatch(
+        r"(?:please )?(?:find|show|recommend|suggest|search for)(?: me)? "
+        r"(?:(?:a|an|some|any|something|anything|food|dish|dishes|meal|meals|options) ?)+"
+        r"(?:for|costing|priced at|at)?",
+        residual,
+    ):
+        return None
+
+    if not 1 <= quantity <= 100:
+        return reject("Please specify a quantity between 1 and 100.")
+
+    return authorize_semantic_plan(
+        message,
+        IntentPlan.model_validate({
+            "constraints": {"ranking": "rating"},
+            "steps": [{
+                "id": "discover",
+                "action": {"kind": "discovery.search", "quantity": quantity},
+            }],
+        }),
+        profile,
+        current_constraints,
+        supported_allergens,
     )

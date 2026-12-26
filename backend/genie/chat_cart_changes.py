@@ -10,7 +10,11 @@ from backend.cart.service import lock_cart, lock_profile
 from backend.db import get_session_factory
 from backend.genie.agent_loop import AgentResult
 from backend.genie.executor import merge_constraints
-from backend.genie.intent_resolver import normalize_message
+from backend.genie.response_signals import (
+    AFFIRMATIVE_REPLIES,
+    NEGATIVE_REPLIES,
+    normalize_reply,
+)
 from backend.genie.responses import cart_summary, money, tool_error_summary
 from backend.genie.schemas import ConversationContext, PendingCartChange
 from backend.genie.state import append_locked_event, fenced_turn, renew_lease
@@ -143,13 +147,13 @@ def resolve_chat_cart_change(lease):
         if pending is None:
             return None, False
 
-        message = normalize_message(turn.user_message or "")
+        message = normalize_reply(turn.user_message)
         amount_text = message.replace(",", "").replace("\u20b9", "")
         amount_text = amount_text.replace("inr ", "")
 
         choice = None
 
-        if message in {"yes", "yes please", "yes, please", "approve budget", "approve exact"}:
+        if message in AFFIRMATIVE_REPLIES | {"approve budget", "approve exact"}:
             choice = "exact"
 
         elif amount_text in {
@@ -165,7 +169,7 @@ def resolve_chat_cart_change(lease):
 
         save_context(session, lease, conversation, context)
 
-        if message in {"no", "no thanks", "no, thanks", "cancel", "decline budget"}:
+        if message in NEGATIVE_REPLIES | {"decline budget"}:
             return AgentResult(
                 kind="MESSAGE",
                 text="Budget unchanged. Your cart has not been modified.",

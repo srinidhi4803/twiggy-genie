@@ -31,6 +31,11 @@ class SearchFilters(BaseModel):
 
     max_price: int | None = Field(default=None, strict=True, gt=0, le=21_474_836)
 
+    min_total_paise: int | None = Field(default=None, strict=True, ge=0, le=2_147_483_601)
+    max_total_paise: int | None = Field(default=None, strict=True, ge=0, le=2_147_483_601)
+    min_unit_paise: int | None = Field(default=None, strict=True, ge=0, le=2_147_483_601)
+    max_unit_paise: int | None = Field(default=None, strict=True, ge=0, le=2_147_483_601)
+
     min_rating: float | None = Field(default=None, ge=0, le=5)
     min_dish_rating: float | None = Field(default=None, ge=0, le=5)
 

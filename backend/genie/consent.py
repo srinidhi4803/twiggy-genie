@@ -1,5 +1,4 @@
 import secrets
-import unicodedata
 from dataclasses import dataclass, field
 from uuid import UUID
 
@@ -9,6 +8,11 @@ from sqlalchemy.orm import Session
 
 from backend.auth.security import token_digest
 from backend.config import get_settings
+from backend.genie.response_signals import (
+    AFFIRMATIVE_REPLIES,
+    NEGATIVE_REPLIES,
+    normalize_reply,
+)
 from backend.genie.state import (
     GenieError,
     TurnLease,
@@ -20,28 +24,20 @@ from backend.models import Cart, CheckoutConfirmation, GenieCheckout, GenieTurn,
 from backend.models.genie import ACTIVE_CHECKOUT_STATES
 from backend.orders.schemas import PreviewOrderResponse
 
-APPROVAL_PHRASES = {
-    "yes",
-    "yes please",
-    "yes, please",
+APPROVAL_PHRASES = AFFIRMATIVE_REPLIES | {
     "confirm",
     "confirm order",
+    "confirm my order",
     "place the order",
+    "place order",
+    "place my order",
     "yes, place the order",
-    "go ahead",
-    "haan",
-    "haan please",
-    "haan karo",
 }
 
-DECLINE_PHRASES = {
-    "no",
-    "no thanks",
+DECLINE_PHRASES = NEGATIVE_REPLIES | {
     "cancel checkout",
     "don't place the order",
     "do not place the order",
-    "nahi",
-    "nahin",
 }
 
 
@@ -78,12 +74,7 @@ def get_confirmation_cipher() -> Fernet:
 
 
 def normalized_message(message: str | None) -> str:
-    text = unicodedata.normalize(
-        "NFKC",
-        message or "",
-    ).casefold()
-
-    return " ".join(text.strip().rstrip(".!").split())
+    return normalize_reply(message)
 
 
 def active_checkout(session: Session, user_id: UUID):

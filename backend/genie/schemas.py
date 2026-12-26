@@ -93,6 +93,15 @@ class PendingCartChange(BaseModel):
     preview_after: bool = False
 
 
+class PendingAllergenClarification(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    original_request: str = Field(repr=False, min_length=1, max_length=4000)
+    source_turn_id: UUID
+    cart_version: int = Field(ge=0)
+    expires_at: AwareDatetime
+
+
 class ConversationContext(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -100,6 +109,9 @@ class ConversationContext(BaseModel):
     intent_execution: IntentExecution | None = None
     pending_budget_quote: PendingBudgetQuote | None = None
     pending_cart_change: PendingCartChange | None = None
+    pending_allergen_clarification: PendingAllergenClarification | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     last_search: SearchFilters | None = None
 

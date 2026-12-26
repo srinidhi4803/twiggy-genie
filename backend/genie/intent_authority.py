@@ -8,6 +8,7 @@ from backend.genie.clarifications import sanitize_semantic_clarifications
 from backend.genie.executor import merge_constraints
 from backend.genie.intent_resolver import NUMBER_WORDS, normalize_message
 from backend.genie.intents import CartAddAction, IntentConstraints, IntentPlan
+from backend.genie.price_constraints import PRICE_FIELDS, price_comparisons
 from backend.input_normalization import DIET_ALIASES, normalize_diet
 
 READ_ONLY_ACTIONS = {
@@ -60,7 +61,7 @@ DIET_PATTERN = re.compile(
 )
 
 LIMIT_PATTERN = re.compile(
-    r"\b(?:under|below|less than|at most|up to|within|"
+    r"(?<!no )(?<!not )\b(?:under|below|less than|at most|up to|within|"
     r"no more than|budget(?: is| of)?|maximum(?: of)?|"
     r"arrives? in|delivery in)\s*"
     r"(?::|=)?\s*(?:inr|rs\.?|\u20b9)?\s*"
@@ -77,7 +78,7 @@ EXCLUSION_MARKER = re.compile(
 
 NON_FOOD_EXCLUSIONS = re.compile(
     r"^(?:checkout|ordering|order|adding|add|preview|"
-    r"more than|rush|need to|preference)\b"
+    r"(?:more|less) than|rush|need to|preference)\b"
 )
 
 QUANTITY_TOKEN = r"(?:[0-9]{1,3}|" + "|".join(sorted(NUMBER_WORDS, key=len, reverse=True)) + r")"
@@ -144,8 +145,20 @@ def extract_exclusions(message, codes, *, profile_allergens=()):
 
     if profile_allergens:
         for phrase in (
+            "my allergen",
+            "my allergy",
             "my allergens",
             "my allergies",
+            "my saved allergen",
+            "my saved allergy",
+            "my known allergen",
+            "my known allergy",
+            "my known allergens",
+            "my known allergies",
+            "my recorded allergen",
+            "my recorded allergy",
+            "my recorded allergens",
+            "my recorded allergies",
             "my saved allergens",
             "my saved allergies",
             "all my allergens",
@@ -324,7 +337,7 @@ def proposed_constraints(plan):
     return requirements
 
 
-def verify_numeric_limits(plan, protected, max_price):
+def verify_numeric_limits(plan, protected, max_price, *, comparison=False):
     # A total budget also bounds the price of an individual item.
     price_bound = strictest(max_price, protected.budget)
 
@@ -342,6 +355,10 @@ def verify_numeric_limits(plan, protected, max_price):
 
     for requirement in proposed_constraints(plan):
         for field, authorized in bounds.items():
+            if comparison and field in {"budget", "max_price"}:
+                # A model may represent a price target as a budget. Ignore that
+                # representation; trusted price bounds and actual caps are rebuilt.
+                continue
             proposed = getattr(requirement, field)
 
             if proposed is not None and (authorized is None or proposed < authorized):
@@ -368,6 +385,7 @@ def strip_model_numeric_limits(plan):
             "max_price",
             "max_eta_minutes",
             "min_rating",
+            *PRICE_FIELDS,
         ):
             block[field] = None
         # History access in the native workflow requires its explicit deterministic route.
@@ -442,10 +460,15 @@ def authorize_semantic_plan(
     if any(action.target.source != "step_result" for action in additions):
         return reject("Which eligible dish should I add? I need a verified catalogue result.")
 
-    quantities = [numeric_value(match.group(1)) for match in QUANTITY_PATTERN.finditer(value)]
+    try:
+        price_bounds, quantity_text = price_comparisons(value)
+    except ValueError:
+        return reject("Please specify a valid monetary price or range.")
+
+    quantities = [numeric_value(match.group(1)) for match in QUANTITY_PATTERN.finditer(quantity_text)]
 
     if not quantities:
-        servings = SERVINGS_PATTERN.search(value)
+        servings = SERVINGS_PATTERN.search(quantity_text)
 
         if servings is not None:
             quantities = [numeric_value(servings.group(1))]
@@ -526,6 +549,7 @@ def authorize_semantic_plan(
         plan,
         protected,
         max_price,
+        comparison=any(field.startswith("min_") for field in price_bounds),
     )
 
     if numeric_question is not None:
@@ -549,6 +573,7 @@ def authorize_semantic_plan(
             **protected.model_dump(),
             "max_price": max_price,
             "min_rating": rating,
+            **price_bounds,
         }
     )
 

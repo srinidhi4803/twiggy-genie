@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from uuid import UUID
 
-from sqlalchemy import exists, func, select
+from sqlalchemy import BigInteger, cast, exists, func, select
 from sqlalchemy.orm import Session, selectinload
 
 from backend.catalogue.categories import (
@@ -189,6 +189,18 @@ def eligible_candidates(
 
     if filters.max_price is not None:
         statement = statement.where(Dish.price_paise <= filters.max_price * 100)
+
+    # Monetary comparison filters are independent of spending caps.
+    # Compare integer paise before ranking, including the requested quantity.
+    for field, expression, lower in (
+        ("min_total_paise", cast(Dish.price_paise, BigInteger) * filters.quantity, True),
+        ("max_total_paise", cast(Dish.price_paise, BigInteger) * filters.quantity, False),
+        ("min_unit_paise", Dish.price_paise, True),
+        ("max_unit_paise", Dish.price_paise, False),
+    ):
+        bound = getattr(filters, field)
+        if bound is not None:
+            statement = statement.where(expression >= bound if lower else expression <= bound)
 
     if filters.min_rating is not None:
         statement = statement.where(Restaurant.rating >= filters.min_rating)

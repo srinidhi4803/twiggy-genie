@@ -4,7 +4,6 @@ from backend.cart.schemas import CartConstraints
 from backend.cart.service import authorize_order_budget, view_cart
 from backend.catalogue.search import eligible_candidates
 from backend.db import get_session_factory
-from backend.genie.intent_resolver import normalize_message
 from backend.genie.intents import CartAddAction, DiscoveryAction
 from backend.genie.plan_actions import compile_discovery
 from backend.genie.plan_state import (
@@ -18,6 +17,11 @@ from backend.genie.plan_state import (
     offer_interaction,
     resolve_choice,
     start_step,
+)
+from backend.genie.response_signals import (
+    AFFIRMATIVE_REPLIES,
+    NEGATIVE_REPLIES,
+    normalize_reply,
 )
 from backend.genie.schemas import ConversationContext, PendingBudgetQuote
 from backend.genie.state import database_now, fenced_turn, renew_lease
@@ -171,17 +175,16 @@ def resolve_budget_quote(lease):
         if quote is None:
             return None, None
 
-        message = normalize_message(turn.user_message or "")
+        message = normalize_reply(turn.user_message)
 
-        approval = turn.action == "MESSAGE" and message in {
-            "yes",
+        approval = turn.action == "MESSAGE" and message in AFFIRMATIVE_REPLIES | {
             "approve budget",
             "yes, approve budget",
             f"approve budget {quote.proposed_budget}",
             f"approve budget inr {quote.proposed_budget}",
         }
 
-        refusal = message in {"no", "cancel", "decline budget"}
+        refusal = message in NEGATIVE_REPLIES | {"decline budget"}
 
         # All replies consume or supersede the previous quotation.
         context.pending_budget_quote = None

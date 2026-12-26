@@ -17,6 +17,7 @@ from backend.genie.intents import (
     IntentConstraints,
     MenuAction,
 )
+from backend.genie.price_constraints import PRICE_FIELDS, format_price_bounds
 from backend.genie.plan_state import (
     EntityOption,
     IntentExecution,
@@ -79,6 +80,15 @@ def combine_cart_constraints(
         result = merge_constraints(result, requirement)
 
     return result
+
+
+def combine_price_bounds(requirements):
+    return {
+        field: (maximum if field.startswith("min_") else minimum)(
+            getattr(item, field) for item in requirements
+        )
+        for field in PRICE_FIELDS
+    }
 
 
 def dependent_additions(execution, step_id):
@@ -150,6 +160,7 @@ def compile_discovery(execution: IntentExecution) -> SearchFilters:
         restaurant_name=restaurant_name,
         **common.model_dump(),
         max_price=minimum(item.max_price for item in requirements),
+        **combine_price_bounds(requirements),
         spice_min=maximum(item.spice_min for item in requirements),
         spice_max=minimum(item.spice_max for item in requirements),
         min_rating=maximum(item.min_rating for item in requirements),
@@ -406,6 +417,7 @@ class CommercePlanDriver:
                 filters = SearchFilters(
                     **common.model_dump(),
                     max_price=minimum(item.max_price for item in requirements),
+                    **combine_price_bounds(requirements),
                     spice_min=maximum(item.spice_min for item in requirements),
                     spice_max=minimum(item.spice_max for item in requirements),
                     min_rating=maximum(item.min_rating for item in requirements),
@@ -462,6 +474,18 @@ class CommercePlanDriver:
 
                 if self.budget_quote is not None:
                     return outcome, ("Matching food is available but exceeds your current budget.")
+
+            comparison = {
+                field: prepared.arguments[field]
+                for field in PRICE_FIELDS if prepared.arguments.get(field) is not None
+            }
+            if not result.matching_dish_count and any(
+                field.startswith("min_") for field in comparison
+            ):
+                return outcome, (
+                    f"I couldn't find a dish priced {format_price_bounds(comparison)} "
+                    "that also meets your active budget and other restrictions."
+                )
 
             arguments, notice = alternative_search(prepared.arguments, result)
 
@@ -613,6 +637,7 @@ class CommercePlanDriver:
             filters = SearchFilters(
                 **constraints.model_dump(),
                 max_price=minimum(item.max_price for item in requirements),
+                **combine_price_bounds(requirements),
                 spice_min=maximum(item.spice_min for item in requirements),
                 spice_max=minimum(item.spice_max for item in requirements),
                 min_rating=maximum(item.min_rating for item in requirements),

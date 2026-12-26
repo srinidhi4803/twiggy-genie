@@ -376,3 +376,13 @@ def test_rc8a_model_cannot_enable_history_ranking_on_an_ordinary_request():
     assert result.ok, result.question
     assert result.plan.constraints.ranking == "relevance"
     assert result.plan.steps[0].action.constraints.ranking == "relevance"
+
+
+@pytest.mark.parametrize(
+    "reference",
+    ["my allergy", "my allergen", "my saved allergy", "my known allergy"],
+)
+def test_rc11a_singular_saved_allergy_reference(reference):
+    result = authorize(f"Order a meal without {reference}.", proposal())
+    assert result.ok, result.question
+    assert result.plan.constraints.allergens == ["tree_nut"]

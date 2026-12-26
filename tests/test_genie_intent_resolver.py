@@ -156,6 +156,10 @@ def test_complex_or_negated_messages_require_semantics(message):
     "message",
     [
         "yes",
+        "okay",
+        "OK!",
+        "sure",
+        "alright",
         "confirm order",
         "place my order",
         "cancel checkout",

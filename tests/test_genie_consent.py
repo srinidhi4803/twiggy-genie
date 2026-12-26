@@ -201,7 +201,8 @@ def test_checkout_requires_distinct_user_turn(checkout_data):
     assert error.value.code == "CHECKOUT_NOT_AUTHORIZED"
 
 
-def test_explicit_consent_and_encrypted_confirmation(checkout_data):
+@pytest.mark.parametrize("reply", ["yes", "okay", "OK!", "sure", "alright", "go ahead"])
+def test_explicit_consent_and_encrypted_confirmation(checkout_data, reply):
     user_id, _, _, cipher = checkout_data
 
     conversation, _, pending, preview = prepare(checkout_data)
@@ -215,7 +216,7 @@ def test_explicit_consent_and_encrypted_confirmation(checkout_data):
         assert record.confirmation_ciphertext != preview.confirmation_id
         assert "confirmation_id" not in record.preview
 
-    lease, approved = confirm(user_id, conversation)
+    lease, approved = confirm(user_id, conversation, reply)
 
     assert approved.status == "AUTHORIZED"
 
@@ -230,7 +231,8 @@ def test_explicit_consent_and_encrypted_confirmation(checkout_data):
         assert grant.confirmation_id == preview.confirmation_id
 
 
-def test_high_value_requires_two_distinct_turns(checkout_data):
+@pytest.mark.parametrize(("first_reply", "second_reply"), [("yes", "yes"), ("okay", "sure")])
+def test_high_value_requires_two_distinct_turns(checkout_data, first_reply, second_reply):
     user_id, _, _, cipher = checkout_data
 
     conversation, _, pending, _ = prepare(
@@ -238,7 +240,7 @@ def test_high_value_requires_two_distinct_turns(checkout_data):
         quantity=20,
     )
 
-    first, decision = confirm(user_id, conversation)
+    first, decision = confirm(user_id, conversation, first_reply)
 
     assert decision.status == "AWAITING_HIGH_VALUE_CONFIRMATION"
 
@@ -257,7 +259,7 @@ def test_high_value_requires_two_distinct_turns(checkout_data):
 
     finish(first, "This exceeds INR 2000. Confirm again.")
 
-    second, approved = confirm(user_id, conversation)
+    second, approved = confirm(user_id, conversation, second_reply)
 
     assert approved.status == "AUTHORIZED"
 
@@ -281,7 +283,10 @@ def test_high_value_requires_two_distinct_turns(checkout_data):
         assert first.turn_id != second.turn_id
 
 
-def test_conditional_yes_invalidates_old_preview(checkout_data):
+@pytest.mark.parametrize(
+    "reply", ["yes, but make it two", "okay, but make it two", "okay?", "not okay"]
+)
+def test_conditional_yes_invalidates_old_preview(checkout_data, reply):
     user_id, _, _, _ = checkout_data
 
     conversation, _, pending, _ = prepare(checkout_data)
@@ -289,7 +294,7 @@ def test_conditional_yes_invalidates_old_preview(checkout_data):
     _, result = confirm(
         user_id,
         conversation,
-        "yes, but make it two",
+        reply,
     )
 
     assert result.status == "INVALIDATED"

@@ -29,6 +29,7 @@ from backend.orders.schemas import OrderView
 
 Money = Annotated[int, Field(strict=True, gt=0, le=21_474_836)]
 Quantity = Annotated[int, Field(strict=True, ge=1, le=100)]
+PricePaise = Annotated[int, Field(strict=True, ge=0, le=2_147_483_601)]
 Identifier = Annotated[str, Field(min_length=1, max_length=16)]
 Rating = Annotated[float, Field(ge=0, le=5)]
 Spice = Annotated[int, Field(strict=True, ge=0, le=5)]
@@ -97,6 +98,10 @@ def register_commerce_tools(server: MCPServer):
         allergens: Allergens | None = None,
         budget: Money | None = None,
         max_price: Money | None = None,
+        min_total_paise: PricePaise | None = None,
+        max_total_paise: PricePaise | None = None,
+        min_unit_paise: PricePaise | None = None,
+        max_unit_paise: PricePaise | None = None,
         min_rating: Rating | None = None,
         min_dish_rating: Rating | None = None,
         max_eta_minutes: ETA | None = None,
@@ -171,6 +176,8 @@ def register_commerce_tools(server: MCPServer):
         Personalized ranking never authorizes adding or ordering a dish.
         Budget is the total in INR for the requested quantity.
         Max price is the per-unit price in INR.
+        Optional min/max total or unit paise express explicit price comparisons;
+        set both bounds equal for exact prices. They never expand spending caps.
         Allergens are additional exclusions. Use canonical codes when possible;
         common case and spelling aliases are normalized. Never drop an unknown
         allergen or guess its meaning; ask the customer to clarify. IDs and

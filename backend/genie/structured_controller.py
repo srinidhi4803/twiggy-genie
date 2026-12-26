@@ -10,6 +10,14 @@ from backend.cart.service import view_cart
 from backend.config import get_settings
 from backend.db import get_session_factory
 from backend.genie.agent_loop import AgentResult, finish_from_evidence
+from backend.genie.allergy_context import (
+    CANCEL_REQUEST,
+    QUESTION,
+    REFERENCE,
+    normalized_answer,
+    parse_allergy_answer,
+    replace_personal_reference,
+)
 from backend.genie.budget_quotes import (
     create_budget_quote,
     probe_budget_quote,
@@ -25,8 +33,9 @@ from backend.genie.chat_cart_changes import (
     prepare_chat_cart_change,
     resolve_chat_cart_change,
 )
+from backend.genie.executor import merge_constraints
 from backend.genie.intent_authority import authorize_semantic_plan
-from backend.genie.intent_compiler import compile_customer_intent
+from backend.genie.intent_compiler import compile_customer_intent, generic_price_discovery
 from backend.genie.intent_resolver import IntentResolution, resolve_turn
 from backend.genie.menu_workflows import (
     build_menu_plan,
@@ -52,7 +61,11 @@ from backend.genie.responses import (
     preview_summary,
     tool_error_summary,
 )
-from backend.genie.schemas import ConversationContext, TurnRequest
+from backend.genie.schemas import (
+    ConversationContext,
+    PendingAllergenClarification,
+    TurnRequest,
+)
 from backend.genie.semantic_intent import interpret_intent
 from backend.genie.semantic_interpreter import SemanticRequest, interpret_request
 from backend.genie.state import database_now, fenced_turn, renew_lease
@@ -95,6 +108,27 @@ def persist_progress(lease, execution):
         conversation.context_version += 1
 
         renew_lease(session, lease)
+
+
+def persist_allergen_clarification(lease, pending, exclusions=()):
+    """Update only the slot and restrictive conversation constraints under the turn fence."""
+    with get_session_factory().begin() as session:
+        conversation, _ = fenced_turn(session, lease)
+        context = ConversationContext.model_validate(conversation.context_state)
+        context.pending_allergen_clarification = pending
+        if pending is not None:
+            previous = context.intent_execution
+            if previous is not None and previous.status in {"WAITING_FOR_INPUT", "REPLAN_REQUIRED"}:
+                context.intent_execution = abandon_plan(previous)
+        else:
+            context.pending_clarification = None
+        if exclusions:
+            context.constraints = merge_constraints(
+                context.constraints,
+                CartConstraints(allergens=list(exclusions)),
+            )
+        conversation.context_state = context.model_dump(mode="json")
+        conversation.context_version += 1
 
 
 def render_execution(result):
@@ -351,6 +385,98 @@ async def run_structured_workflow(
             lease,
         )
 
+    resumed_allergy_request = False
+    # Resolve a missing allergen before any commerce plan or model call. A reply
+    # supplies a slot value, not a new authorization to execute unrelated actions.
+    if get_settings().genie_goal_compiler and not (
+        context.intent_execution is not None
+        and context.intent_execution.status in {"RUNNING", "RECONCILIATION_REQUIRED"}
+    ):
+        message = prompt_data["current_request"]
+        pending = context.pending_allergen_clarification
+        known = set(profile.allergens) | set(
+            context.constraints.allergens if context.constraints else []
+        )
+        if pending is not None:
+            if normalized_answer(message) in CANCEL_REQUEST:
+                await asyncio.to_thread(persist_allergen_clarification, lease, None)
+                return AgentResult(
+                    kind="MESSAGE", text="Request cancelled. No order was placed."
+                ), None
+
+            answer = parse_allergy_answer(message, set(allergens))
+            if answer is None and (
+                pending.expires_at <= now or pending.cart_version != cart.version
+            ):
+                await asyncio.to_thread(persist_allergen_clarification, lease, None)
+                return AgentResult(
+                    kind="CLARIFICATION",
+                    text=(
+                        "The earlier request expired or changed. "
+                        "Please restate your food request and allergen restrictions."
+                    ),
+                ), None
+
+            if answer is None:
+                return AgentResult(
+                    kind="CLARIFICATION",
+                    text=QUESTION + " You can also say cancel request.",
+                ), None
+
+            known.update(answer)
+            if not known and any(
+                pending.original_request[match.end() :].lstrip().casefold().startswith(
+                    (",", "and ", "or ", "/")
+                )
+                for match in REFERENCE.finditer(pending.original_request)
+            ):
+                await asyncio.to_thread(persist_allergen_clarification, lease, None)
+                return AgentResult(
+                    kind="CLARIFICATION",
+                    text="Please restate the full food request and every ingredient to exclude.",
+                ), None
+
+            await asyncio.to_thread(
+                persist_allergen_clarification, lease, None, sorted(known)
+            )
+            if pending.expires_at <= now or pending.cart_version != cart.version:
+                return AgentResult(
+                    kind="MESSAGE",
+                    text=(
+                        "I have recorded the exclusions for this conversation. "
+                        "The earlier request is no longer current. Please restate your food request."
+                    ),
+                ), None
+
+            message = replace_personal_reference(pending.original_request, sorted(known))
+            resumed_allergy_request = True
+            request, context, cart, now, allergens = await asyncio.to_thread(read_snapshot, lease)
+
+        elif REFERENCE.search(message):
+            if not known:
+                pending = PendingAllergenClarification(
+                    original_request=message,
+                    source_turn_id=lease.turn_id,
+                    cart_version=cart.version,
+                    expires_at=now + timedelta(minutes=5),
+                )
+                await asyncio.to_thread(persist_allergen_clarification, lease, pending)
+                return AgentResult(kind="CLARIFICATION", text=QUESTION), None
+
+            message = replace_personal_reference(message, sorted(known))
+            await asyncio.to_thread(
+                persist_allergen_clarification, lease, None, sorted(known)
+            )
+            request, context, cart, now, allergens = await asyncio.to_thread(read_snapshot, lease)
+
+        if message != prompt_data["current_request"]:
+            if not message or len(message) > 4000:
+                return AgentResult(
+                    kind="CLARIFICATION", text="Please restate your food request more briefly."
+                ), None
+            prompt_data["current_request"] = message
+            request = request.model_copy(update={"message": message})
+
     resolution = resolve_turn(
         request,
         context,
@@ -433,6 +559,29 @@ async def run_structured_workflow(
             resolution = IntentResolution(
                 route="PLAN",
                 reason="named_restaurant_menu",
+                plan=plan,
+            )
+
+    if get_settings().genie_goal_compiler and resolution.route == "SEMANTIC":
+        price_request = generic_price_discovery(
+            request.message,
+            profile.model_copy(update={"budget": cart.budget_paise // 100}),
+            context.constraints,
+            allergens,
+        )
+        if price_request is not None:
+            if not price_request.ok:
+                return AgentResult(kind="CLARIFICATION", text=price_request.question), usage
+
+            previous = context.intent_execution
+            if previous is not None and previous.status in {"WAITING_FOR_INPUT", "REPLAN_REQUIRED"}:
+                await persist(abandon_plan(previous))
+
+            authorization = price_request
+            plan = authorization.plan
+            resolution = IntentResolution(
+                route="PLAN",
+                reason="explicit_price_discovery",
                 plan=plan,
             )
 
@@ -561,7 +710,8 @@ async def run_structured_workflow(
                 )
 
             if (
-                requested_budget is not None
+                not resumed_allergy_request
+                and requested_budget is not None
                 and requested_budget > current_budget
                 and authorization.plan is not None
                 and any(step.action.kind == "cart.add" for step in authorization.plan.steps)

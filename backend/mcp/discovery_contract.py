@@ -90,6 +90,9 @@ def has_selection_basis(filters: SearchFilters) -> bool:
         or effective.spice_max is not None
         or effective.max_eta_minutes is not None
         or effective.max_price is not None
+        or any(getattr(effective, field) is not None for field in (
+            "min_total_paise", "max_total_paise", "min_unit_paise", "max_unit_paise"
+        ))
         or effective.min_rating is not None
         or effective.min_dish_rating is not None
     )

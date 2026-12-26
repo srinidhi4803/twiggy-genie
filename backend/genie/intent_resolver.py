@@ -11,6 +11,11 @@ from backend.genie.plan_state import (
     PlanTransitionError,
     selected_add_execution,
 )
+from backend.genie.response_signals import (
+    AFFIRMATIVE_REPLIES,
+    NEGATIVE_REPLIES,
+    normalize_reply,
+)
 from backend.genie.schemas import ConversationContext, TurnRequest
 
 ResolutionRoute = Literal[
@@ -80,7 +85,7 @@ ORDER_ID_PATTERN = re.compile(
 )
 
 
-CONSENT_MESSAGES = {
+CONSENT_MESSAGES = AFFIRMATIVE_REPLIES | NEGATIVE_REPLIES | {
     "yes",
     "no",
     "confirm",
@@ -708,7 +713,7 @@ def resolve_turn(
     if composite is not None:
         return composite
 
-    if message in CONSENT_MESSAGES:
+    if normalize_reply(request.message) in CONSENT_MESSAGES:
         # The existing consent controller must validate whether
         # a matching, current checkout actually exists.
         return IntentResolution(

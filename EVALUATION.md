@@ -272,3 +272,27 @@ reporting updated task success, constraint violation counts,
 average latency, token consumption or inference cost.
 
 No improvement to official hidden-test performance is claimed.
+
+## RC11 - Conversational and monetary constraint improvements
+
+Validated on 2026-12-27 using Ollama qwen3.6:27b.
+
+- RC11A: Allergen clarification and conversation continuity.
+- RC11B: Context-aware affirmative and negative responses.
+- RC11C: Exact prices, price ranges, approximate prices and quantity-aware monetary filters.
+
+### Regression results
+
+- 715 tests and 44 subtests passed.
+- Original supplied evaluation: 34/40 passed (85%).
+- Zero observed constraint violations.
+- Average latency: 22.24 seconds.
+- Average tool calls: 2.5.
+- Independent catalogue-aware retests: 6/6 passed.
+
+The independent retests addressed unavailable dishes,
+a mismatched restaurant name and an infeasible high-value
+approval scenario.
+
+The original dataset and original evaluation score remain
+unchanged. Independent results are not official hidden-test scores.

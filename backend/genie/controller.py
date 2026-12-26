@@ -70,7 +70,10 @@ def prepare_turn(lease):
 
         decline = turn.action == "DECLINE_CHECKOUT" or message in DECLINE_PHRASES
 
-        if context.pending_cart_change is not None and turn.action == "MESSAGE":
+        if (
+            context.pending_cart_change is not None or context.pending_budget_quote is not None
+        ) and turn.action == "MESSAGE":
+            # A budget acknowledgement must not be consumed as checkout consent.
             record = active_checkout(session, lease.user_id)
 
             if record is not None and record.conversation_id == conversation.id:
@@ -132,6 +135,7 @@ def prepare_turn(lease):
 
         context_data = context.model_dump(mode="json")
         context_data.pop("pending_cart_change", None)
+        context_data.pop("pending_allergen_clarification", None)
         context_data["last_candidate_ids"] = context_data["last_candidate_ids"][:15]
 
         request = {
@@ -148,7 +152,16 @@ def prepare_turn(lease):
 
         immediate = None
 
-        if consent.status == "AWAITING_HIGH_VALUE_CONFIRMATION":
+        if (
+            context.pending_allergen_clarification is not None
+            and turn.action == "PREVIEW_CHECKOUT"
+        ):
+            immediate = AgentResult(
+                kind="CLARIFICATION",
+                text="Please specify the allergen to exclude before reviewing this order.",
+            )
+
+        elif consent.status == "AWAITING_HIGH_VALUE_CONFIRMATION":
             total = consent.preview["cart"]["total_paise"]
 
             immediate = AgentResult(

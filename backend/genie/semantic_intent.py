@@ -147,6 +147,12 @@ Return semantic goals and parameters, not execution instructions.
 - Quantities expressed in words must become integers.
 - Extract every explicit allergen exclusion.
 - Extract total budget, per-item limit and delivery deadline.
+- Exact prices, price ranges, minimum prices and approximate prices are valid
+  food discovery constraints, not missing budgets. The application parses those
+  comparisons directly from the original message. Do not put amounts or price
+  phrases in the food query. Return a discovery or ordering goal as requested.
+- For example, "find something for exactly 600 rupees" is discover_food with
+  an unspecified dish, not clarify; exact prices alone need no further budget.
 - Extract only the requirements expressed in the current request.
 - Unknown scalar values must be null. Unknown allergen lists are empty.
 - For food requests, provide a food object.

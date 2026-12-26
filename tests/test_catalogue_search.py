@@ -381,3 +381,22 @@ def test_unknown_cuisine_does_not_match(client, catalogue):
 
     assert response.status_code == 200
     assert response.json()["matching_dish_count"] == 0
+
+
+@pytest.mark.parametrize(("quantity", "bounds", "expected"), [
+    (1, {"min_total_paise": 12000, "max_total_paise": 12000}, {"safe", "far"}),
+    (2, {"min_total_paise": 24000, "max_total_paise": 24000}, {"safe", "far"}),
+    (2, {"min_unit_paise": 10000, "max_unit_paise": 10000}, {"veggie"}),
+    (1, {"min_total_paise": 10000, "max_total_paise": 11999}, {"veggie"}),
+    (1, {"min_total_paise": 60000, "max_total_paise": 60000}, set()),
+])
+def test_price_comparisons_intersect_profile_policy(client, catalogue, quantity, bounds, expected):
+    city, _, ids = catalogue
+    headers = signup(client, city)
+    response = client.post(
+        "/api/catalogue/search",
+        headers=headers,
+        json={"quantity": quantity, **bounds},
+    )
+    assert response.status_code == 200
+    assert {dish["id"] for dish in flatten(response.json())} == {ids[key] for key in expected}
