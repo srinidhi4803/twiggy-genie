@@ -1,458 +1,447 @@
 # Twiggy Genie
 
-AI-native food ordering through the Model Context Protocol (MCP).
+**AI-native food ordering through the Model Context Protocol (MCP)**
 
-Twiggy Genie allows customers to discover food, manage their cart,
-confirm orders and track deliveries through natural-language
-conversations or external MCP-compatible assistants.
+Twiggy Genie lets customers discover eligible food, manage a cart, preview and explicitly confirm an order, and track simulated delivery through a conversational web app or an external MCP-compatible assistant. RC12 also supports invitation-based collaborative group ordering with personal and shared budgets.
 
-## Features
+**All orders are simulated. No real payments or restaurant transactions occur.**
 
-- Secure authentication and persistent customer profiles.
-- Catalogue containing 120 restaurants and 3,000 dishes.
-- Dietary, allergen, price, rating and delivery-time filtering.
-- Authenticated MCP server with typed tools.
-- Hybrid Genie agent using LangChain and LangGraph.
-- Multi-turn cart management and contextual intent resolution.
-- Deterministic exact and partial restaurant-name discovery.
-- Restaurant menu retrieval without LLM inference for recognized requests.
-- Meal category discovery and contextual food recommendations.
-- Deterministic cart additions and contextual cart modifications.
-- Cart-specific reusable budget authorization.
-- Saved customer allergen reference resolution.
-- Strict structured intent extraction for Groq GPT OSS.
-- Safe model-provider failure diagnostics.
-- Shared recommendation and alternative-selection policy.
-- Explicit checkout confirmation and high-value approval.
-- Streaming chat, visible tool activity and live cart.
-- Persistent conversation history and simulated order tracking.
+## Live application and evaluation access
 
-## Technology stack
+| Resource | URL |
+| --- | --- |
+| Web app | [https://twiggy-genie-6sy7.vercel.app/](https://twiggy-genie-6sy7.vercel.app/) |
+| Public backend | [https://twiggy-genie-fm1c.onrender.com](https://twiggy-genie-fm1c.onrender.com) |
+| Remote MCP | [https://twiggy-genie-fm1c.onrender.com/mcp](https://twiggy-genie-fm1c.onrender.com/mcp) |
+| Evaluation token | `POST https://twiggy-genie-fm1c.onrender.com/api/eval/token` |
+| REST API documentation | [https://twiggy-genie-fm1c.onrender.com/docs](https://twiggy-genie-fm1c.onrender.com/docs) |
+| Service checks | [Health](https://twiggy-genie-fm1c.onrender.com/health) · [Readiness](https://twiggy-genie-fm1c.onrender.com/ready) |
+| Public repository | [srinidhi4803/twiggy-genie](https://github.com/srinidhi4803/twiggy-genie) |
+
+The hosted URLs are the project deployment addresses. The evaluation report below is from the recorded local RC12 run, not a measured performance claim for the public deployment.
+
+### Test logins
+
+Dedicated evaluator demo accounts are to be created and verified on the live application before submission. Until then, the web app supports signup with a new test-only account. Automated MCP evaluations do not need a web login: use the fresh-user token endpoint described under [MCP integration](#mcp-integration).
+
+Do not use personal accounts, real payment details or private credentials for the demo.
+
+## Contents
+
+- [Feature status](#feature-status)
+- [Architecture and design](#architecture-and-design)
+- [Latest RC12 evaluation](#latest-rc12-evaluation)
+- [Local setup](#local-setup)
+- [MCP integration](#mcp-integration)
+- [Example workflows](#example-workflows)
+- [Collaborative group ordering](#collaborative-group-ordering)
+- [Testing and evaluations](#testing-and-evaluations)
+- [Deployment and limitations](#deployment-and-limitations)
+- [AI usage log](#ai-usage-log)
+
+## Feature status
+
+| Brief | Feature | Status |
+| --- | --- | --- |
+| M1 | Signup, login, saved profile (address, diet, allergens, budget), user-scoped cart/order | Implemented |
+| M2 | Seeded catalogue (120 restaurants, 3,000 dishes), cuisine/diet/allergen/price/rating/ETA filters, closed restaurant policy, simulated order lifecycle | Implemented |
+| M3 | MCP Streamable HTTP, per-user bearer authentication, typed tools, required evaluation-token endpoint and checkout confirmation IDs | Implemented |
+| M4 | Hybrid natural-language Genie, multi-turn references and edits, focused clarification, grounded cart preview and trusted confirmation | Implemented |
+| M5 | Backend diet/allergen/budget guardrails, prompt-injection resistance, additional approval above ₹2,000 | Implemented |
+| M6 | Reproducible 40-intent end-to-end evaluator, tool/latency/token/cost reports | Implemented |
+| G1 | SSE chat responses, visible tool activity, live cart | Implemented |
+| G2 | Preference-based recommendations using delivered-order history | Implemented |
+| G3 | Simulated order status/timeline in web app | Partial: order detail is refreshed by polling, not pushed into chat through a dedicated SSE/WebSocket order channel |
+| Bonus | Authenticated invitations, collaborative lobby/shared chat, participant selections, budget and bill allocation, organizer checkout | Implemented; full multi-account browser walkthrough still requires verification |
+| Bonus | Dedicated voice ordering, weather/time-based recommendations | Not implemented or verified as complete features |
+| Bonus | Hinglish | Language guidance exists in a model path; full bilingual behavior not independently verified |
+
+Feature status reflects the RC12 implementation. Local results and hosted verification are distinct. External MCP-only clients cannot independently grant extra spending or high-value checkout authorization; the trusted approval path is separate by design.
+
+## Architecture and design
+
+```mermaid
+flowchart LR
+    U["Web customer"] --> W["Next.js workspace / server gateway"]
+    W --> G["Genie conversation controller"]
+    W --> C["Collaborative group REST API"]
+    G --> R{"Deterministic resolution possible?"}
+    R -->|Yes| P["Validated action plan or local result"]
+    R -->|No| L["LangChain structured semantic extraction"]
+    L --> A["Intent compiler + authority validation"]
+    A --> P
+    P -->|Tool plan| X["LangGraph execution"]
+    P -->|Local result| O2["Grounded response"]
+    X --> M["Authenticated MCP server"]
+    G -->|Trusted checkout| M
+    E["External MCP clients"] --> M
+    M --> S["Shared commerce services"]
+    C --> S
+    S --> D[("PostgreSQL")]
+    O["Order simulator"] --> D
+```
+
+The deterministic layer was introduced to avoid needless inference for understood operations such as named restaurant menus, cart inspection, contextual quantity edits, accepted choices and trusted confirmation. Unresolved requests use compact semantic extraction rather than unrestricted model-driven commerce decisions.
+
+The AI interprets food, quantity, total/per-item price, delivery deadlines, cuisine, diet and allergy constraints. Code checks original user evidence, merges applicable profile and cart restrictions, compiles a typed plan and resolves catalogue IDs from grounded results. The business layer re-reads authenticated profile, catalogue and cart state, enforces diet/allergen/availability/budget/ETA policies and validates checkout consent independently. Price discovery, authorization to spend and permission to place an order are separate.
+
+### Technology stack
 
 | Layer | Technology |
 | --- | --- |
 | Frontend | Next.js, React, TypeScript |
-| Backend | Python 3.11, FastAPI |
-| Database | PostgreSQL, SQLAlchemy, Alembic |
+| Backend | Python 3.11, FastAPI, Pydantic |
+| Data | PostgreSQL, SQLAlchemy, Alembic |
 | MCP | Official Python MCP SDK, Streamable HTTP |
-| Semantic interpretation | LangChain |
-| Workflow orchestration | LangGraph |
-| Model providers | Ollama, OpenAI, Groq, Gemini |
-| Infrastructure | Docker |
-| Testing | Pytest, Playwright, TypeScript tests |
+| Intent interpretation | LangChain Core |
+| Workflow execution | LangGraph |
+| Model integrations | Ollama, Groq, OpenAI, Gemini |
+| Deployment | Vercel frontend, Render backend startup support, Docker Compose for local database |
+| Tests | Pytest, Playwright, TypeScript tests, live MCP scripts |
 
-## Architecture
+See the full [ARCHITECTURE.md](ARCHITECTURE.md) for HLD, LLD, query routing, the prompt-to-policy pipeline, performance design, sequence diagrams, ER diagrams, recovery and explicit trade-offs.
 
-    External AI assistants --> MCP server
-                                    |
-    Next.js --> Genie controller --> MCP server
-                     |              |
-             LangChain / LangGraph |
-                                    v
-                          Commerce services
-                                    |
-                          Backend guardrails
-                                    |
-                              PostgreSQL
-                                    ^
-                             Order worker
+## Latest RC12 evaluation
 
-The language model interprets unresolved natural-language requests.
-Validated deterministic workflows execute commerce operations.
-
-Authentication, dietary restrictions, allergens, budgets and checkout
-authorization are enforced independently of the language model.
-
-See [ARCHITECTURE.md](ARCHITECTURE.md) for the detailed design.
-
-## Evaluation results
-
-Historical 40-intent evaluation baseline: 24 December 2026.
-
-Evaluation revision: cb3a5d6.
-Latest documented application revision: 28abc7b.
-
-The baseline metrics below have not been recomputed after the
-subsequent application enhancements.
+Locally recorded on **27 December 2026**, application revision `17cc948`; results documented in push `71d05af`. Model: Ollama `qwen3.6:27b`.
 
 | Metric | Result |
 | --- | ---: |
-| Sample intents evaluated | 40 |
-| Passed | 36 |
-| Task success | 90.0% |
-| Constraint violations | 0 |
-| Average MCP tool calls | 2.77 |
-| Average end-to-end latency | 10.51 seconds |
-| Total input tokens | 12,266 |
-| Total output tokens | 4,379 |
+| Sample intents attempted / scored | 40 / 40 |
+| Passed / failed | 34 / 6 |
+| Task success | **85%** |
+| Observed constraint violations | **0** |
+| Average MCP tool calls | 2.5 |
+| Average end-to-end intent latency | 19.59 seconds |
+| Input / output tokens | 17,306 / 4,514 |
+| Total tokens | 21,820 |
 | External inference charges | USD 0.00 |
 
-Model: qwen3.6:27b through Ollama.
+Local hardware, electricity and operating costs are not included in external inference charges.
 
-Local hardware, electricity and operating costs are excluded.
-Results are from the supplied sample intents, not official hidden tests.
+Separate RC12 verification: full backend regression passed; frontend typecheck, tests and production build passed; independent public MCP guardrails **17/17**; trusted customer approval integration **5/5**; live MCP smoke discovered **11 tools**; group-order API regression tests passed.
 
-See [EVALUATION.md](EVALUATION.md) for methodology, reproducibility
-and analysis of the four unsuccessful cases.
+These are project-recorded local results against the supplied dataset, not official hidden-test scores or a fresh measurement of hosted latency. See [EVALUATION.md](EVALUATION.md) for methodology, failed intent IDs, reproducibility and evidence boundaries.
 
 ## Local setup
+
+The following commands assume a clean local development environment and the supplied challenge dataset. Keep local or test data separate from the public deployment.
 
 ### Prerequisites
 
 - Python 3.11
 - UV package manager
 - Docker and Docker Compose
-- Node.js 22.23.4
-- Configured LLM provider
-- Supplied challenge dataset
+- Node.js 22.23.4 (see `frontend/.node-version` and package engine requirement)
+- Configured and available LLM provider
+- Original challenge dataset (`restaurants.json`, `dishes.json`, `intents.json`)
 
-### 1. Configure the backend
+### 1. Clone and configure
 
-Copy `.env.example` to `.env` and configure the database credentials.
+```powershell
+git clone https://github.com/srinidhi4803/twiggy-genie.git
+Set-Location twiggy-genie
+Copy-Item .env.example .env
+```
 
-    docker compose up -d --wait
-    uv sync --locked
-    uv run --locked alembic upgrade head
+Edit the local `.env` to match the selected provider and database. Replace the database-password template with a local secure password and make `DATABASE_URL` consistent. The Compose database binds only to loopback on the configured port.
 
-Extract the supplied catalogue to `data/raw/twiggy_genie_v1`.
+```powershell
+docker compose up -d --wait
+uv sync --locked --python 3.11
+uv run --locked alembic upgrade head
+```
 
-    uv run --locked python -m backend.catalogue.ingestion --source data/raw/twiggy_genie_v1
+### 2. Seed the supplied catalogue
 
-### 2. Configure Genie
+Put the original files at:
 
-Set the following in the backend `.env`:
+```text
+data/raw/twiggy_genie_v1/
+    restaurants.json
+    dishes.json
+    intents.json
+```
 
-    GENIE_STRUCTURED_WORKFLOWS=true
-    GENIE_GOAL_COMPILER=true
-    GENIE_MODEL_PROVIDER=ollama
-    GENIE_MODEL_NAME=qwen3.6:27b
-    OLLAMA_BASE_URL=http://127.0.0.1:11434/v1
-    GENIE_MCP_URL=http://127.0.0.1:8000/mcp
+```powershell
+uv run --locked python -m backend.catalogue.ingestion --source data/raw/twiggy_genie_v1
+```
 
-Adjust the endpoint according to the actual Ollama server.
+The ingestion command consumes the supplied JSON restaurant and dish files. The evaluation runner consumes the intent JSON. The raw dataset and generated reports are intentionally excluded from the public repository.
 
-Generate a secure Fernet key:
+### 3. Configure the model and trusted workflow
 
-    uv run --locked python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+For the recorded RC12 local evaluation, use the following values in the backend `.env`:
 
-Store the generated key as `GENIE_CONFIRMATION_KEY` in `.env`.
+```dotenv
+GENIE_STRUCTURED_WORKFLOWS=true
+GENIE_GOAL_COMPILER=true
+GENIE_MODEL_PROVIDER=ollama
+GENIE_MODEL_NAME=qwen3.6:27b
+OLLAMA_BASE_URL=http://127.0.0.1:11434/v1
+GENIE_MCP_URL=http://127.0.0.1:8000/mcp
+```
 
-Hosted providers can be configured using their corresponding
-model names and server-side API credentials.
+The selected Ollama model must already be available on the configured server. Adjust the endpoint if remote on a trusted network. Both structured workflow flags are intentionally enabled; the settings class defaults them to false. For Groq, OpenAI or Gemini configure the corresponding model and server-side API credential; see `.env.example`. Provider choice can affect evaluation, and the selected provider must support the intended model schema/tool contract.
 
-Never commit `.env`, API keys or authentication tokens.
+Generate a secure local encryption key:
 
-### 3. Start the backend
+```powershell
+uv run --locked python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+```
 
-    uv run --locked uvicorn backend.main:app --host 127.0.0.1 --port 8000
+Set the generated value as `GENIE_CONFIRMATION_KEY` in the local `.env`; do not commit or share the key. Keep provider credentials and production secrets server-side.
 
-API documentation: http://127.0.0.1:8000/docs
+### 4. Start the backend and simulator
 
-### 4. Start the order simulator
+In one terminal at the repository root:
 
-In another terminal:
+```powershell
+uv run --locked uvicorn backend.main:app --host 127.0.0.1 --port 8000
+```
 
-    uv run --locked python -m backend.orders.worker
+In a separate terminal at the repository root:
+
+```powershell
+uv run --locked python -m backend.orders.worker
+```
+
+Local REST docs: [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs).
 
 ### 5. Start the frontend
 
-Copy `frontend/.env.example` to `frontend/.env.local`.
+In a third terminal at the repository root:
 
-    BACKEND_URL=http://127.0.0.1:8000
-    APP_ORIGIN=http://localhost:3000
+```powershell
+Set-Location frontend
+Copy-Item .env.example .env.local
+npm ci
+npm run dev
+```
 
-Install and start:
+The frontend environment example uses:
 
-    cd frontend
-    npm ci
-    npm run dev
+```dotenv
+BACKEND_URL=http://127.0.0.1:8000
+APP_ORIGIN=http://localhost:3000
+```
 
-Open http://localhost:3000.
+Open [http://localhost:3000](http://localhost:3000). Create a test account and select a supported city and profile. For deployment, the server-side gateway uses the configured public backend and correct application origin; do not expose provider keys to the browser.
 
 ## MCP integration
 
-- Endpoint: http://127.0.0.1:8000/mcp
-- Transport: Streamable HTTP
-- Authentication: Authorization: Bearer TOKEN
+- **Remote endpoint:** `https://twiggy-genie-fm1c.onrender.com/mcp`
+- **Local endpoint:** `http://127.0.0.1:8000/mcp`
+- **Transport:** Streamable HTTP
+- **Authentication:** `Authorization: Bearer TOKEN`
+- Plain browser navigation to the authenticated MCP URL is not itself a successful MCP connection. Use a real MCP client / MCP Inspector.
 
-### Evaluation token
+### Automated evaluation token
 
-The required endpoint creates a fresh evaluation user:
+`POST /api/eval/token` creates a fresh evaluation user with the supplied profile and returns an MCP bearer token.
 
-    POST /api/eval/token
+Request body:
 
-Example request:
+```json
+{
+  "diet": "veg",
+  "allergens": ["peanut"],
+  "city": "Bengaluru",
+  "budget": 300
+}
+```
 
-    {
-      "diet": "veg",
-      "allergens": ["peanut"],
-      "city": "Bengaluru",
-      "budget": 300
-    }
+Supported diet codes: `veg`, `jain`, `eggetarian`, `nonveg`. Allergens are declared catalogue codes; budget is an integer in INR, and the city must be supported by the seeded catalogue.
 
 Response:
 
-    {
-      "token": "<evaluation-bearer-token>"
-    }
+```json
+{"token":"<evaluation-bearer-token>"}
+```
 
-PowerShell example:
+PowerShell example against the public backend (use the local base URL for local evaluation instead):
 
-    $base = "http://127.0.0.1:8000"
+```powershell
+$base = "https://twiggy-genie-fm1c.onrender.com"
+$profile = @{
+    diet = "veg"
+    allergens = @("peanut")
+    city = "Bengaluru"
+    budget = 300
+} | ConvertTo-Json
+$response = Invoke-RestMethod -Uri "$base/api/eval/token" -Method Post -ContentType "application/json" -Body $profile
+$token = $response.token
+```
 
-    $response = Invoke-RestMethod `
-        -Uri "$base/api/eval/token" `
-        -Method Post `
-        -ContentType "application/json" `
-        -Body '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":300}'
+Configure the MCP client with `$base/mcp` and the `Authorization: Bearer <token>` header. Do not publish the returned credential. A fresh token can be issued for another independent profile. External assistants supply their own inference, and do not require our LLM credentials. This integration uses bearer credentials rather than a full OAuth discovery flow.
 
-    $token = $response.token
+### Tool contract
 
-Configure an MCP client with the `/mcp` endpoint and the returned
-token in its Authorization header.
-
-External MCP tool execution does not require access to our LLM keys.
-
-### Available tools
+The eight mandatory names are preserved exactly. Nine ordinary tools are exposed including cart edits, and the default configuration exposes two optional group planning tools.
 
 | Tool | Purpose |
 | --- | --- |
-| search_restaurants | Discover eligible restaurants and dishes |
-| get_menu | Retrieve eligible menu items |
-| add_to_cart | Add a validated dish |
-| view_cart | Retrieve the current cart |
-| update_cart | Modify, replace, remove or clear cart items |
-| preview_order | Generate checkout preview and confirmation ID |
-| place_order | Place an authorized order |
-| track_order | Retrieve order status and timeline |
-| cancel_order | Cancel eligible orders |
+| `search_restaurants` | Discover eligible restaurants and dishes using typed filters |
+| `get_menu` | Retrieve eligible menu items |
+| `add_to_cart` | Add a verified dish after validation |
+| `view_cart` | Retrieve the authenticated user's cart |
+| `preview_order` | Return checkout preview and confirmation ID |
+| `place_order` | Place an authorized simulated order using confirmation ID |
+| `track_order` | Read owned order status and lifecycle |
+| `cancel_order` | Cancel an eligible owned order |
+| `update_cart` (additional) | Set quantity, remove, replace or clear |
+| `plan_group_order` (optional) | Read-only manual group planning |
+| `apply_group_order` (optional) | Stage exact accepted manual group plan |
 
-All tools expose typed inputs and structured outputs.
+Use the advertised input/output schemas returned by MCP tool discovery. For named dishes use `dish_query`, not a complete sentence; for named restaurants use `restaurant_name` or `restaurant_id`. When modifying an existing cart, carry supported restrictions using `respect_cart=true` and returned `constraints_to_carry`. A search result does not reserve cart capacity; the final combined cart is validated. No results does not authorize changing cities, dropping allergies, relaxing diet or inventing a substitute.
 
-### Checkout security
+### Checkout sequence and safety
 
-Confirmation IDs are bound to the authenticated user, cart
-and exact checkout snapshot. They expire after five minutes.
+1. Search/menu: identify eligible real dishes; no cart mutation.
+2. Add or update only with the customer's intended selection.
+3. View current cart. Call `preview_order` and display actual details.
+4. Obtain explicit customer confirmation, then submit the valid confirmation ID to `place_order`.
+5. For totals above ₹2,000, independent trusted additional approval is required. An MCP tool alone cannot grant that approval.
+6. Track the simulated order or cancel if still eligible.
 
-External MCP clients must acquire user consent before calling
-`place_order`. Genie independently enforces conversational consent.
+Confirmation IDs expire after five minutes and bind authenticated owner, cart/profile versions and checkout snapshot. Invalid, stale, expired or unauthorized confirmations cannot create an order; valid replay cannot create a duplicate. The built-in web controller enforces conversation-based consent; an external assistant must obtain its user's approval independently. A confirmation ID is not proof of external conversational consent.
 
-Orders above INR 2000 require separate high-value approval.
-Independent high-value approval is not exposed as an MCP tool.
+## Example workflows
 
-Repeated valid placement requests cannot create duplicate orders.
+Log in to a supported city/profile, then try these examples; responses depend on current catalogue, profile and cart.
 
-The integration uses bearer tokens, not full OAuth discovery.
-
-### MCP verification
-
-Verified using the official MCP SDK and MCP Inspector.
-
-    uv run --locked python -m scripts.mcp_live_smoke
-
-    uv run --locked python -m scripts.mcp_inspector_smoke
-
-The Inspector smoke test requires its previously configured
-Node.js and MCP Inspector environment.
-
-## Testing
-
-Backend regression:
-
-    uv run --locked ruff check backend tests scripts migrations evals
-    uv run --locked pytest -q -W error
-    uv run --locked alembic check
-
-Latest reported backend regression: 416 tests passed in 19.15 seconds.
-
-The latest run used `uv run --locked pytest -q`.
-
-Additional live MCP verification confirmed exact and partial restaurant
-discovery, dietary and allergen filtering, budget compliance and
-zero LLM invocations for the tested restaurant-menu requests.
-
-Frontend verification:
-
-    cd frontend
-    npm run lint
-    npm run typecheck
-    npm run test
-    npm run build
-
-Additional live integration verification:
-
-    uv run --locked python -m scripts.genie_graph_smoke
-    uv run --locked python -m scripts.genie_structured_controller_smoke
-    uv run --locked python -m scripts.frontend_gateway_smoke
-
-Live browser smoke testing is available through Playwright:
-
-    uv run --locked python -m scripts.frontend_browser_smoke
-
-Browser verification requires an installed supported browser.
-
-## Run evaluations
-
-With the seeded catalogue and configured provider:
-
-    uv run --locked python -m evals.run
-
-Run selected cases:
-
-    uv run --locked python -m evals.run --ids 1 2 5 6
-
-The evaluator generates detailed JSON reports containing scores,
-tool evidence, latency, token usage and inference cost.
-
-## Deployment status
-
-Local application and integration verification have been performed.
-
-Render startup support is implemented through
-`scripts/render_start.sh` for the API and order simulator.
-
-Public deployment readiness and production verification are
-separate from local regression results.
-
-Public deployment requires HTTPS, production database configuration,
-secure model credentials and appropriate MCP host/origin settings.
-
-All food orders and delivery transitions are simulated.
-No real payments or restaurant transactions are performed.
-
-## Example conversational workflows
-
-| User request | Genie behavior |
+| Customer message | Expected behavior |
 | --- | --- |
-| What are available in Masala Point 100? | Resolve the restaurant and retrieve its eligible menu |
-| Search Masala Point | Resolve the partial restaurant name |
-| Masala Point 100 | Recognize the restaurant-name-only request |
-| Search biryani | Execute normal food discovery |
-| Add a recommended item | Resolve the selection and validate the cart mutation |
-| Approve a quoted budget | Apply authorized cart-specific budget handling |
+| “Find something spicy under ₹300 that arrives in 30 minutes, no peanuts, I'm vegetarian” | Resolve food and quantity, preserve profile/exclusions, filter eligible options, clarify or refuse safely if insufficient options |
+| “What are available in Masala Point 100?” | Resolve catalogue restaurant name; retrieve eligible menu if available in the city |
+| “Make it two” after an item is selected | Resolve the intended quantity or ask a focused question if ambiguous |
+| “Swap this for something less spicy” | Find an eligible alternative, require a grounded selection and validate replacement |
+| “Recommend based on my past orders” | Rank already eligible dishes using owned delivered-order history |
+| “Set my order budget to 600” | Trusted cart-specific authorization, distinct from the saved profile budget and checkout consent |
+| “Review checkout” followed by confirmation | Display verified snapshot, await approval and ask again if high value |
+| “Track my last order” | Resolve owned order, show current simulated status |
 
-Restaurant names above are examples from the supplied catalogue,
-not hardcoded application requirements.
+Named restaurants and dish examples are not hardcoded availability guarantees.
 
-Discovery does not itself modify the cart.
-Budget approval remains separate from checkout consent.
+## Collaborative group ordering
 
-### Independent public MCP regression (candidate)
+The **Group order** workspace offers manual planning and persistent shared group chat.
 
-The official brief says hidden tests connect directly to the remote MCP endpoint.
-The separate black-box suite uses only `POST /api/eval/token` and `/mcp`.
-It does not import the application, use its database, or call an LLM.
+### Manual plan (web or optional MCP tools)
 
-Run the data-only preflight (no network or orders):
-
-```bash
-python -m evals.mcp_external --dataset data/raw/twiggy_genie_v1
-```
-
-Run against a **seeded staging instance with simulated orders only**:
-
-```bash
-python -m evals.mcp_external --base-url http://127.0.0.1:8000 \
-  --dataset data/raw/twiggy_genie_v1 --run-simulated-orders \
-  --report data/generated/evaluations/mcp-external.json
-```
-
-The 15 independent scenarios cover typed discovery, metadata and ETA, diet/allergen
-traps, budget and quantities, all eight injected descriptions, cart restrictions,
-invalid/stale confirmation, replay, tracking, user isolation and high-value refusal.
-The suite verifies the high-value **blocking** behavior only; the positive
-remote second-confirmation path is still an architecture decision. It creates fresh
-evaluation users and simulated orders; use isolated staging and normal evaluation
-data cleanup. No official hidden-test accuracy is claimed.
-
-External assistants should use `dish_query` for a named dish, not a full sentence.
-For named restaurant lookup use `restaurant_name` or `restaurant_id`. For updates to
-an existing cart, request `respect_cart=true` and pass `constraints_to_carry` into
-cart mutations. These optional fields preserve existing required call signatures.
-Search budgets do not reserve remaining cart capacity: inspect `view_cart` and
-validate the final combined total. A zero-result response is not permission to
-change cities, ignore an allergy or silently substitute unrelated food.
-
-## Optional group-order planning
-
-The nine core MCP tools remain unchanged. Two group-specific tools are enabled by
-default; set `MCP_GROUP_ORDERS_ENABLED=false` if a strict nine-tool integration
-requires only the base contract. Existing built-in Genie ordinary-order routes
-continue to use the original core tools.
-
-- `plan_group_order(request)` is read-only: it plans all participants at one
-  restaurant, using the authenticated host's real catalogue and profile. It
-  supports separate dish/meal choices, quantity, spice, diet, allergens and
-  per-person budget, plus overall budget, ETA and an informational equal or
-  itemized split. The strictest diet and combined allergens apply across the
-  entire shared cart. It minimizes total eligible cost; no mixed incompatible
-  diets or cross-restaurant orders.
-- `apply_group_order(group_plan_token)` stages the exact accepted plan atomically
-  in an empty cart using the existing cart policy. The five-minute opaque plan
-  is user-, profile-, cart-version- and catalogue-bound. It cannot authorize
-  a budget increase or checkout.
-- Continue with `preview_order` and the ordinary explicit order confirmation,
-  including independent trusted approval for totals above INR 2,000. The plan
-  only divides an illustrative bill in paise; it does not collect participant
-  payments. Split allocations are valid for the staged cart version only.
-- Account-authenticated REST routes: `POST /api/cart/group/plan` and
-  `POST /api/cart/group/apply` (the latter accepts `group_plan_token`).
-
-Example group-plan tool arguments:
+`plan_group_order(request)` is read-only. It considers each participant's dish/meal, quantity, diet, allergen and budget preferences, shared budget and ETA, and plans a feasible single-restaurant allocation. The strictest diet and combined allergens are applied, and the split is informational. `apply_group_order(group_plan_token)` validates the exact plan token and stages it into the organizer's empty cart. The token is user/profile/cart/catalogue-bound, expires after five minutes and cannot authorize spending or checkout.
 
 ```json
 {
   "request": {
     "participants": [
-      {"participant_id": "A", "meal_type": "dinner", "diet": "veg",
-       "allergens": ["peanut"], "budget": 350, "quantity": 1},
-      {"participant_id": "B", "meal_type": "dinner", "allergens": ["dairy"],
-       "spice_min": 3, "budget": 350, "quantity": 1}
+      {"participant_id":"A","meal_type":"dinner","diet":"veg","allergens":["peanut"],"budget":350,"quantity":1},
+      {"participant_id":"B","meal_type":"dinner","allergens":["dairy"],"spice_min":3,"budget":350,"quantity":1}
     ],
-    "budget": 700,
-    "max_eta_minutes": 40,
-    "split_mode": "by_item"
+    "budget":700,
+    "max_eta_minutes":40,
+    "split_mode":"by_item"
   }
 }
 ```
 
-A `BUDGET_APPROVAL_REQUIRED` result provides only the minimum feasible price,
-not an actionable plan token. A trusted account budget change and new plan are
-needed. A `NO_FEASIBLE_PLAN` or `CART_NOT_EMPTY` result never changes the cart.
+An infeasible or over-budget result is a read-only outcome, not permission to stage another plan silently. Optional group MCP tools are enabled by default and can be disabled using `MCP_GROUP_ORDERS_ENABLED=false`; the nine ordinary tools remain.
 
-## Collaborative group rooms (web app)
+### Shared room (RC12)
 
-The **Group order** button opens a shared room workspace. The organizer creates a
-room, copies an expiring invitation link, and shares it with intended participants.
-The same application origin is required; localhost links are usable on that
-machine, while deployed links use the deployed application origin. Invitees sign
-in or create an account, explicitly join, and confirm their own food preferences
-and readiness. The organizer sees joined account emails; other participants do
-not see private member preferences or the organizer's street address. Account
-email is a unique normalized identifier, while memberships use immutable user IDs.
-Mailbox ownership is not separately verified.
+1. Organizer creates an authenticated room, specifies the group budget and expected members, and shares the expiring invitation link.
+2. Invitees sign in with their own accounts, explicitly join, set personal budgets and confirm readiness.
+3. The organizer starts chat when everyone is ready; participants request catalogue-grounded suggestions and select/confirm their own items.
+4. The backend validates shared restrictions, individual and group spending, membership, versioned state, single-restaurant consistency and exact integer-paise bill split.
+5. Organizer stages the combined selection into an empty cart, then uses ordinary checkout preview and trusted authorization.
 
-The organizer's saved delivery address is authoritative. With every participant
-ready, the organizer builds and reviews a shared plan, then stages the exact
-allocation into their empty cart. Member and profile changes invalidate pending
-plans. Saved diet/allergens and individual budgets cannot be relaxed by room
-preferences. Existing checkout and independent high-value approval remain
-unchanged. Member allocations are frozen once staged; later changes to group
-requirements require clearing the cart and planning again. The displayed split
-is valid for the exact staged cart version only. The organizer pays once;
-there are no individual payments or automatically sent emails.
+The organizer's saved delivery location is authoritative. Member/profile changes invalidate affected plans. Shared-room messages and selections persist; polling refreshes the workspace. The group chat is a bounded catalogue-backed workflow, not an unrestricted multi-user LLM planner. The organizer handles the simulated checkout; there are no individual payments, mailbox ownership verification or automatically sent emails.
 
-The **Plan manually** option keeps the prior RC9B one-person group planner.
-Collaborative endpoints use trusted, authenticated /api/groups REST routes
-and do not add or change MCP tools. Invite/plan capabilities are never placed
-in server URL paths or query strings; browser invitation links use URL fragments,
-and authenticated requests send the opaque token in the JSON body.
+## Testing and evaluations
 
-## RC12 collaborative ordering and evaluation
+Run with isolated local data and seeded catalogue. Do not run state-changing suites against a production database without an explicit isolated evaluation plan.
 
-The current release supports persistent invitation-based group
-chats, individual budgets and organizer-controlled checkout.
+### Backend and frontend checks
 
-See EVALUATION.md for the latest 40-intent evaluation,
-MCP guardrails and trusted approval results, and ARCHITECTURE.md
-for the shared-chat implementation.
+From the repository root, with the local database running and migrations applied:
+
+```powershell
+uv run --locked ruff check backend tests scripts migrations evals
+uv run --locked pytest -q -W error
+uv run --locked alembic check
+```
+
+The backend CI workflow checks formatting, lint, migrations and tests on a CI PostgreSQL service.
+
+```powershell
+Set-Location frontend
+npm run lint
+npm run typecheck
+npm run test
+npm run build
+Set-Location ..
+```
+
+### Live MCP and Genie smoke tests
+
+```powershell
+uv run --locked python -m scripts.mcp_live_smoke
+uv run --locked python -m scripts.mcp_inspector_smoke
+uv run --locked python -m scripts.genie_graph_smoke
+uv run --locked python -m scripts.genie_structured_controller_smoke
+uv run --locked python -m scripts.frontend_gateway_smoke
+```
+
+MCP Inspector smoke requires its configured Node/Inspector environment. Browser smoke is available via `uv run --locked python -m scripts.frontend_browser_smoke`; install supported Playwright browser dependencies and follow the script's environment requirements.
+
+### Reproduce the original evaluation
+
+```powershell
+uv run --locked python -m evals.run
+uv run --locked python -m evals.run --ids 5 6 15 20 29 34
+```
+
+The runner starts its local verification server and collects evidence, scores, latency, token and cost metrics. The second command reruns the six recorded failed intent IDs, not the complete 40-case score.
+
+### Independent guardrails and trusted approvals
+
+```powershell
+uv run --locked python -m evals.mcp_guardrails --local --run-simulated-orders
+uv run --locked python -m evals.mcp_trusted_approvals --run-simulated-orders
+```
+
+These two local modes require a loopback database; trusted approval requires a configured key. They are separate from the original intent evaluation.
+
+The independent external contract harness supports read-only data preflight and a stateful staging test:
+
+```powershell
+uv run --locked python -m evals.mcp_external --dataset data/raw/twiggy_genie_v1
+uv run --locked python -m evals.mcp_external --base-url http://127.0.0.1:8000 --dataset data/raw/twiggy_genie_v1 --run-simulated-orders --report data/generated/evaluations/mcp-external.json
+```
+
+The separate black-box external suite uses only the evaluation-token endpoint and MCP. Remote execution creates evaluation users and simulated orders on the target; use isolated staging and plan cleanup. The 15-scenario external candidate harness is not the 17-case local public MCP guardrails suite, and no official hidden-test score is claimed. Output report paths must be new files.
+
+## Deployment and limitations
+
+The frontend is hosted on Vercel and the supplied backend address is on Render. `scripts/render_start.sh` applies migrations, configures permitted MCP hosts, starts the persistent simulator and FastAPI. Production environment settings must include database connection, provider access, encryption key, structured workflow flags, correct origins and an available seeded catalogue. A hosted smoke test must confirm those settings, not merely a local regression pass.
+
+Important boundaries:
+
+- All transactions and delivery status transitions are simulated; ETA uses catalogue preparation time and distance-based travel approximation.
+- Allergens are checked against supplied catalogue metadata, not real kitchen cross-contact.
+- External MCP clients must represent request constraints in typed fields and obtain explicit consent. High-value and spending authorization require trusted mechanisms outside MCP-only authority.
+- Missing food, incompatible restrictions, insufficient budget or ambiguous intent may safely lead to clarification, alternatives or refusal.
+- Full post-RC12C multi-account browser checkout walkthrough remains to be recorded; order/group updates use polling.
+- Results may vary with inference configuration, catalogue and infrastructure. Deployment verification is separate from the recorded local evaluation.
+- `.env.example` and `frontend/.env.example` contain templates only. Do not commit `.env`, tokens, provider keys, generated private traces or real customer credentials. Verify the repository and its history for secrets before submission.
+
+## AI usage log
+
+The project owner confirms use of **ChatGPT and Codex** as AI-assisted development tools. Runtime model usage in Genie is a separate application feature.
+
+| Tool | Scope of assistance | Review / evidence |
+| --- | --- | --- |
+| ChatGPT and Codex | Development and debugging assistance while building the Twiggy Genie application | AI-assisted suggestions are subject to developer review and project regression/integration validation. Tool-specific individual prompts, hours and exact code attribution are not asserted. |
+| ChatGPT | Submission requirement audit, review of the RC12 source/architecture and interpretation of existing evaluation documentation; drafting and refining README, architecture diagrams and evaluation report | Source references, exact MCP names, limits, recorded RC12 numbers and known limitations are checked against the supplied code and report. The updated documents are prepared for developer review and commit. |
+
+The reported RC12 results come from the project's executed evaluation and regression evidence, not AI-generated scores. Architectural descriptions do not claim unverified deployment behavior or hidden-test success. The project owner must review this disclosure and the final documentation before submission.
