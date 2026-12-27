@@ -21,6 +21,11 @@ Twiggy Genie lets customers discover eligible food, manage a cart, preview and e
 The hosted URLs are the project deployment addresses. The evaluation report below is from the recorded local RC12 run, not a measured performance claim for the public deployment.
 
 ### Test logins
+Role             Email                               Password
+----             -----                               --------
+Evaluator Host   twiggy.evaluator.host@example.com   Twiggy!e91323ba242f4da7a7ae4e8112087e80
+Evaluator Member twiggy.evaluator.member@example.com Twiggy!426e6bfc3d0b453f8f3fc1ecb9dcc25c
+
 
 Dedicated evaluator demo accounts are to be created and verified on the live application before submission. Until then, the web app supports signup with a new test-only account. Automated MCP evaluations do not need a web login: use the fresh-user token endpoint described under [MCP integration](#mcp-integration).
 
